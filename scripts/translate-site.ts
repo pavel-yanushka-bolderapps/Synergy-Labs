@@ -44,6 +44,20 @@ async function pool<T>(items: T[], size: number, fn: (item: T) => Promise<void>)
   }));
 }
 
+// Sanity allows 25 requests a second per IP; a site-wide save goes over it.
+async function withRetry<T>(fn: () => Promise<T>, tries = 8): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await fn();
+    } catch (err) {
+      const status = (err as { statusCode?: number }).statusCode;
+      // No status means the connection itself failed (ECONNRESET and the like).
+      if (attempt >= tries || (status !== undefined && status !== 429 && status < 500)) throw err;
+      await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
+    }
+  }
+}
+
 // 1. Every page's segments.
 const sitemap = await (await fetch(`${origin}/sitemap-0.xml`)).text();
 const paths =
@@ -70,7 +84,7 @@ for (const lang of langs) {
   const byPath = new Map<string, { page: Map<string, string>; shared: Map<string, string> }>();
   const need = new Set<string>();
   await pool([...pages.keys()], 8, async (path) => {
-    const stored = await loadTranslations(lang.code, path);
+    const stored = await withRetry(() => loadTranslations(lang.code, path));
     byPath.set(path, stored);
     for (const { source } of pages.get(path)!) {
       if (!stored.page.has(source) && !stored.shared.has(source)) need.add(source);
@@ -192,7 +206,7 @@ for (const lang of langs) {
         }
       } else page.set(source, text);
     }
-    if (page.size || newShared.size) await saveTranslations(lang.code, path, page, newShared);
+    if (page.size || newShared.size) await withRetry(() => saveTranslations(lang.code, path, page, newShared));
   });
   console.log(`  ${lang.code}: saved ${fresh.size} new segments across ${pages.size} pages`);
 }
