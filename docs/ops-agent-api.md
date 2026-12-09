@@ -30,9 +30,10 @@ Errors come back as `{"error": "..."}` with a 4xx/5xx status.
 | GET | What you get |
 |---|---|
 | `me` | `{ agent }` |
-| `scorecard` | One row per Q4 week: organic clicks (both sites), new users, CTA clicks, form start rate, form submissions by brand, HubSpot MQLs/SQLs (+ by brand), **blogs posted by brand**, A/B winners, pulse, notes. Use it to fill the KPI tracker sheet. |
+| `scorecard` | One row per Q4 week, each number per website (`…Synergy` / `…Bolder` fields, plus both-site totals): organic clicks, new users, CTA clicks, form start rate, form submissions, HubSpot MQLs/SQLs, blogs posted, A/B winners, pulse, notes. Use it to fill the KPI tracker sheet; ready-made prompts in `docs/ops-routines.md`. |
 | `kpis?site=synergy\|bolder&weeks=8` | Raw weekly GA4 / Search Console / HubSpot snapshots, newest first, incl. top pages, gainers/losers, striking-distance queries. |
-| `blogs?site=&traffic=1` | Every post on both sites: `site, title, url, publishedAt, source, views, refreshDue` (+ the full weekly `traffic` array with `traffic=1`). |
+| `blogs?site=&traffic=1` | Every post on both sites: `site, title, url, publishedAt, source, views, clicks, impressions, refreshDue` (+ the full weekly `traffic` array with `traffic=1`). `views` are GA4; `clicks` / `impressions` are Google Search Console for the post's URL. |
+| `blogs-monthly?site=&from=YYYY-MM` | Blog traffic per month and source: `{ site, month, source, sourceLabel, views, clicks, impressions, posts }`. A week counts in the month its Thursday falls in. Use it for month-over-month numbers by source. |
 | `refresh-due?days=7` | Posts published (or last refreshed) 11+ months ago, or reaching it within `days`. Most viewed first; `queued: true` if a brief is already open. |
 | `files?kind=blog-refresh&status=new` | Dropped files (no content). Status: `new`, `in-progress`, `done`, `skipped`. |
 | `file?id=ops.inbox.…` | One file with its Markdown content. |
@@ -67,15 +68,15 @@ Marking a `blog-refresh` file `done` resets that post's 11-month clock.
 ] }
 ```
 
-Sources: `adaptify`, `redrover`, `vineyard`, `team` (team-sourced / original). `null` clears it. Up to 1000 posts per call. Posts not yet in the tracker are listed in `skipped`; the post list refreshes every Monday 06:15 UTC (or "Sync now" on the Blogs tab).
+Sources: `adaptify`, `redrover`, `vineyard`, `team` (team-sourced / original). Location posts (a city, state or country in the title or slug, e.g. "How much does it cost to build an app in Las Vegas") are Vineyard's: the tracker tags new untagged ones automatically (`sourceBy: "Location rule"`) and never changes a source someone set. `null` clears it. Up to 1000 posts per call. Posts not yet in the tracker are listed in `skipped`; the post list refreshes every Monday 06:15 UTC (or "Sync now" on the Blogs tab).
 
 ### Weekly pulse: `POST pulse`
 
 ```json
-{ "week": "2026-11-02", "text": "Organic clicks down 12% WoW. Check the /blog/ai-* pages that lost position." }
+{ "week": "2026-11-02", "site": "synergy", "text": "Organic clicks down 12% WoW. Check the /blog/ai-* pages that lost position." }
 ```
 
-`week` is any date in the week (stored under its Monday); omitted = this week. Shown in the **Weekly** tab's Pulse column.
+`week` is any date in the week (stored under its Monday); omitted = this week. `site` is `"synergy"` (default) or `"bolder"`: each website has its own pulse, shown in that website's **Weekly** tab. Send one per site.
 
 ### Backfill form submissions: `POST submissions`
 
@@ -95,7 +96,7 @@ What already exists (so only fill the gaps): **Synergy** Oct 6 → now; **Bolder
 
 ## Weekly routines this enables
 
-1. **KPI tracker** (Fridays): `GET scorecard`, fill the sheet, then `POST pulse` with one line on what moved.
+1. **KPI tracker** (Fridays): `GET scorecard`, fill the sheet, then `POST pulse` once per website (`site: "synergy"` and `site: "bolder"`) with one line on what moved.
 2. **Blog tracker** (weekly): `GET blogs`, tag any untagged posts with `POST blog-source`.
 3. **Refresh queue** (weekly): `GET refresh-due`, pick the ones worth refreshing, and `POST file` one `blog-refresh-*.md` brief each.
 4. **Publishing** (Pavel's Claude): `GET files?kind=blog-refresh&status=new`, then `file-status` → `in-progress`, refresh the post, then `file-status` → `done`.
