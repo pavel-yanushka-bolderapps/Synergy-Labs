@@ -55,42 +55,38 @@ const SITES: Record<Site, { name: string; short: string; host: string; url: stri
 };
 
 /**
- * The payload as one website sees it. HubSpot is one account for both brands
- * (synced into Synergy's snapshots), so each site's "MQLs" / "SQLs" become its
- * own brand's numbers; the all-brand totals stay under hubspot.mql.all /
- * hubspot.sql.all for the side-by-side charts. Tasks and key results without a
- * site belong to both; content without one is Synergy's.
+ * The payload as one website sees it. Each brand has its own HubSpot account,
+ * synced into its own snapshots ("hubspot.mql" etc.). For the side-by-side
+ * charts every week also gets both brands' numbers as hubspot.mql.synergy /
+ * hubspot.mql.bolder and their sum as hubspot.mql.all (same for SQLs). Tasks
+ * and key results without a site belong to both; content without one is
+ * Synergy's.
  */
 function forSite(data: Data, site: Site): Data {
-  const hubspotByWeek = new Map(data.kpis.map((k) => [k.weekStart, k]));
+  const synergyByWeek = new Map(data.kpis.map((k) => [k.weekStart, k.metrics ?? {}]));
+  const bolderByWeek = new Map((data.kpisBolder ?? []).map((k) => [k.weekStart, k.metrics ?? {}]));
   const base = site === "bolder" ? data.kpisBolder ?? [] : data.kpis;
   const kpis = base.map((k) => {
-    const hs = hubspotByWeek.get(k.weekStart)?.metrics ?? {};
     const m: Record<string, number> = { ...k.metrics };
-    for (const [key, v] of Object.entries(hs)) if (key.startsWith("hubspot.")) m[key] = v;
+    const sy = synergyByWeek.get(k.weekStart) ?? {};
+    const bo = bolderByWeek.get(k.weekStart) ?? {};
     for (const stage of ["mql", "sql"]) {
-      if (m[`hubspot.${stage}`] !== undefined) m[`hubspot.${stage}.all`] = m[`hubspot.${stage}`];
-      if (m[`hubspot.${stage}.${site}`] !== undefined) m[`hubspot.${stage}`] = m[`hubspot.${stage}.${site}`];
-      else delete m[`hubspot.${stage}`];
+      const s = sy[`hubspot.${stage}`];
+      const b = bo[`hubspot.${stage}`];
+      if (s !== undefined) m[`hubspot.${stage}.synergy`] = s;
+      else delete m[`hubspot.${stage}.synergy`];
+      if (b !== undefined) m[`hubspot.${stage}.bolder`] = b;
+      else delete m[`hubspot.${stage}.bolder`];
+      if (s !== undefined || b !== undefined) m[`hubspot.${stage}.all`] = (s ?? 0) + (b ?? 0);
+      else delete m[`hubspot.${stage}.all`];
     }
     return { ...k, metrics: m };
   });
-  // Bolder snapshots only exist for weeks Google has synced; add HubSpot-only weeks too.
-  if (site === "bolder") {
-    for (const k of data.kpis) if (!kpis.some((x) => x.weekStart === k.weekStart) && k.metrics?.[`hubspot.mql.${site}`] !== undefined) {
-      const m: Record<string, number> = {};
-      for (const [key, v] of Object.entries(k.metrics)) if (key.startsWith("hubspot.")) m[key] = v;
-      m["hubspot.mql.all"] = m["hubspot.mql"]; m["hubspot.sql.all"] = m["hubspot.sql"];
-      m["hubspot.mql"] = m["hubspot.mql.bolder"]; m["hubspot.sql"] = m["hubspot.sql.bolder"];
-      kpis.push({ ...k, metrics: m, errors: {} });
-    }
-    kpis.sort((a, b) => b.weekStart.localeCompare(a.weekStart));
-  }
   const name = SITES[site].name;
   return {
     ...data,
     kpis,
-    sources: site === "bolder" ? { ...(data.sourcesBolder ?? {}), hubspot: !!data.sources.hubspot, claude: !!data.sources.claude } : data.sources,
+    sources: site === "bolder" ? { ...(data.sourcesBolder ?? {}), claude: !!data.sources.claude } : data.sources,
     metrics: {
       ...data.metrics,
       "hubspot.mql": { label: `MQLs · ${name}` },
@@ -642,7 +638,7 @@ function Overview({ data, open, sync, site }: { data: Data; open: (d: any) => vo
         {site === "synergy" && <p className="mt-2 text-xs text-neutral-500">Counted from the Oct 12 launch (Synergy was on Webflow before).</p>}
       </Card>
 
-      <Card title="MQLs by brand (HubSpot)" sub="Both brands side by side: contacts that became MQL that week, by the website they first arrived on" className="lg:col-span-2">
+      <Card title="MQLs by brand (HubSpot)" sub="Both brands side by side: contacts that became MQL that week, from each brand's HubSpot account" className="lg:col-span-2">
         {!trend.some((k) => k.metrics?.["hubspot.mql.all"] !== undefined) ? (
           <Waiting what="HubSpot access" />
         ) : (
@@ -652,11 +648,10 @@ function Overview({ data, open, sync, site }: { data: Data; open: (d: any) => vo
               series={[
                 { key: "b", label: "Bolder Apps", color: C.blue, values: trend.map((k) => k.metrics?.["hubspot.mql.bolder"]) },
                 { key: "s", label: "Synergy Labs", color: C.orange, values: trend.map((k) => k.metrics?.["hubspot.mql.synergy"]) },
-                { key: "o", label: "Other / unknown", color: C.grey, values: trend.map((k) => k.metrics?.["hubspot.mql.all"] === undefined ? undefined : Math.max(0, k.metrics["hubspot.mql.all"] - (k.metrics["hubspot.mql.bolder"] ?? 0) - (k.metrics["hubspot.mql.synergy"] ?? 0))) },
               ]}
               format={(v) => String(Math.round(v))}
             />
-            <div className="mt-2"><Legend items={[{ label: "Bolder Apps", color: C.blue }, { label: "Synergy Labs", color: C.orange }, { label: "Other / unknown", color: C.grey }]} /></div>
+            <div className="mt-2"><Legend items={[{ label: "Bolder Apps", color: C.blue }, { label: "Synergy Labs", color: C.orange }]} /></div>
           </>
         )}
       </Card>
@@ -666,7 +661,6 @@ function Overview({ data, open, sync, site }: { data: Data; open: (d: any) => vo
           const total = sum("hubspot.mql.all");
           if (!total) return <Waiting what="HubSpot access" />;
           const rows = [{ label: "Bolder Apps", value: sum("hubspot.mql.bolder") }, { label: "Synergy Labs", value: sum("hubspot.mql.synergy") }];
-          rows.push({ label: "Other / unknown", value: Math.max(0, total - rows[0].value - rows[1].value) });
           return (
             <>
               <p className="mb-3 text-sm text-neutral-600"><b>{fmt(total)}</b> MQLs · <b>{fmt(sum("hubspot.sql.all"))}</b> SQLs, both brands</p>
@@ -1511,7 +1505,7 @@ function WeeklyTab({ data, reload, site }: { data: Data; reload: () => void; sit
     !rows.some((r) => col(r).clicks !== undefined) && "Search Console",
     !rows.some((r) => col(r).newUsers !== undefined) && `Google Analytics (${bolder ? "BOLDER_GA4_PROPERTY_ID" : "GA4_PROPERTY_ID"}, and the service account as Viewer on the property)`,
     !rows.some((r) => col(r).cta !== undefined) && "CTA clicks (GA4 event name, GA4_CTA_EVENT)",
-    !rows.some((r) => col(r).mql !== undefined) && "HubSpot (HUBSPOT_TOKEN)",
+    !rows.some((r) => col(r).mql !== undefined) && (bolder ? "HubSpot (BOLDER_HUBSPOT_TOKEN)" : "HubSpot (HUBSPOT_TOKEN)"),
   ].filter(Boolean);
   const th = "px-2 py-2 text-right font-medium align-bottom";
   return (
@@ -1731,9 +1725,9 @@ function Kpis({ data, sync, open, site }: { data: Data; sync: (weeks?: number) =
       </div>
 
       <div className="grid gap-4 lg:grid-cols-2">
-        {chart(`MQLs and SQLs · ${SITES[site].name}`, `Contacts who first arrived on ${SITES[site].host} and became MQL / SQL that week`, [["hubspot.mql", "MQLs", C.blue], ["hubspot.sql", "SQLs", C.orange]], "HubSpot access")}
-        {chart("MQLs by brand", "Both brands side by side, by the website the contact first arrived on", [["hubspot.mql.bolder", "Bolder Apps", C.blue], ["hubspot.mql.synergy", "Synergy Labs", C.orange]], "HubSpot access")}
-        {chart("New contacts · both brands", "New HubSpot contacts per week (before MQL); HubSpot does not split these by website", [["hubspot.newContacts", "All contacts", C.blue], ["hubspot.newContactsOrganic", "From organic search", C.orange]], "HubSpot access")}
+        {chart(`MQLs and SQLs · ${SITES[site].name}`, `Contacts in ${SITES[site].name}'s HubSpot that became MQL / SQL that week`, [["hubspot.mql", "MQLs", C.blue], ["hubspot.sql", "SQLs", C.orange]], "HubSpot access")}
+        {chart("MQLs by brand", "Both brands side by side, from each brand's HubSpot account", [["hubspot.mql.bolder", "Bolder Apps", C.blue], ["hubspot.mql.synergy", "Synergy Labs", C.orange]], "HubSpot access")}
+        {chart(`New contacts · ${SITES[site].name}`, "New HubSpot contacts per week (before MQL)", [["hubspot.newContacts", "All contacts", C.blue], ["hubspot.newContactsOrganic", "From organic search", C.orange]], "HubSpot access")}
         {chart("Website users", "GA4, per week", [["ga4.users", "All users", C.blue], ["ga4.organicUsers", "Organic users", C.orange]], "Google Analytics access")}
         {chart("Sessions", "GA4, per week", [["ga4.sessions", "All sessions", C.blue], ["ga4.organicSessions", "Organic sessions", C.orange]], "Google Analytics access")}
       </div>

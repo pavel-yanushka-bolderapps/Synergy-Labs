@@ -24,16 +24,14 @@
 //   GSC_SITE                     default "sc-domain:synergylabs.co"; use
 //                                "https://www.synergylabs.co/" for a URL-prefix
 //                                property.
-//   HUBSPOT_TOKEN                private app token with crm.objects.contacts.read.
-//   HUBSPOT_BRAND_PROPERTY       optional; the contact property that tells which
-//                                website a contact came from (default
-//                                hs_analytics_first_url). MQLs/SQLs are split by
-//                                whether it contains "bolderapps" or "synergylabs".
+//   HUBSPOT_TOKEN                Synergy Labs' HubSpot account: private app token
+//                                (pat-…) with crm.objects.contacts.read.
 //
-//   Bolder Apps (www.bolderapps.com, the "Bolder Apps" tab) uses the same
-//   Google login with its own property and site; HubSpot is Synergy-only:
+//   Bolder Apps (www.bolderapps.com) uses the same Google login with its own
+//   property and site, and its own HubSpot account:
 //   BOLDER_GA4_PROPERTY_ID       numeric
 //   BOLDER_GSC_SITE              default "sc-domain:bolderapps.com"
+//   BOLDER_HUBSPOT_TOKEN         Bolder Apps' HubSpot private app token, same scope.
 //   GA4_EVENTS                   optional, comma-separated event names to count;
 //                                default below.
 //   GA4_CTA_EVENT                optional, default "cta_click"; the GA4 event a CTA click sends (for
@@ -86,9 +84,9 @@ export type KpiSite = "synergy" | "bolder";
 const propertyId = (v: string) => v.trim().replace(/^properties\//, "");
 
 /** Where each website's numbers come from. */
-const SOURCES: Record<KpiSite, { ga4Property: () => string; ga4Var: string; gscSite: () => string; hubspot: boolean }> = {
-  synergy: { ga4Property: () => propertyId(env("GA4_PROPERTY_ID")), ga4Var: "GA4_PROPERTY_ID", gscSite: () => env("GSC_SITE") || "sc-domain:synergylabs.co", hubspot: true },
-  bolder: { ga4Property: () => propertyId(env("BOLDER_GA4_PROPERTY_ID")), ga4Var: "BOLDER_GA4_PROPERTY_ID", gscSite: () => env("BOLDER_GSC_SITE") || "sc-domain:bolderapps.com", hubspot: false },
+const SOURCES: Record<KpiSite, { ga4Property: () => string; ga4Var: string; gscSite: () => string; hubspotVar: string }> = {
+  synergy: { ga4Property: () => propertyId(env("GA4_PROPERTY_ID")), ga4Var: "GA4_PROPERTY_ID", gscSite: () => env("GSC_SITE") || "sc-domain:synergylabs.co", hubspotVar: "HUBSPOT_TOKEN" },
+  bolder: { ga4Property: () => propertyId(env("BOLDER_GA4_PROPERTY_ID")), ga4Var: "BOLDER_GA4_PROPERTY_ID", gscSite: () => env("BOLDER_GSC_SITE") || "sc-domain:bolderapps.com", hubspotVar: "BOLDER_HUBSPOT_TOKEN" },
 };
 export const isKpiSite = (s: unknown): s is KpiSite => s === "synergy" || s === "bolder";
 
@@ -100,7 +98,7 @@ export function sourceStatus(site: KpiSite = "synergy") {
     google: googleConfigured(),
     ga4: googleConfigured() && Boolean(SOURCES[site].ga4Property()),
     gsc: googleConfigured(),
-    hubspot: SOURCES[site].hubspot && Boolean(env("HUBSPOT_TOKEN")),
+    hubspot: Boolean(env(SOURCES[site].hubspotVar)),
     claude: Boolean(env("ANTHROPIC_API_KEY")),
   };
 }
@@ -348,26 +346,34 @@ async function syncGsc(siteUrl: string, start: string, end: string, metrics: Rec
 
 // --- HubSpot ---------------------------------------------------------------------
 
-async function hubspotCount(filters: object[]): Promise<number> {
+async function hubspotCount(token: string, what: string, filters: object[]): Promise<number> {
   // The search API allows a few requests a second per account: space them out
   // and retry once on 429.
   for (let attempt = 0; ; attempt++) {
     const res = await fetch("https://api.hubapi.com/crm/v3/objects/contacts/search", {
       method: "POST",
-      headers: { Authorization: `Bearer ${env("HUBSPOT_TOKEN").trim()}`, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
       body: JSON.stringify({ filterGroups: [{ filters }], limit: 1 }),
     });
-    const data = await res.json().catch(() => ({}));
+    const text = await res.text();
+    let data: any = {};
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = { message: text.slice(0, 200) };
+    }
     if (res.status === 429 && attempt < 2) {
       await new Promise((r) => setTimeout(r, 1100));
       continue;
     }
     if (!res.ok) {
-      // "There was a problem with the request." alone says nothing; keep the
-      // status, category and first detail (e.g. MISSING_SCOPES, a bad property).
-      const detail = data.errors?.[0]?.message || data.context ? JSON.stringify(data.errors?.[0]?.message ?? data.context) : "";
+      // HubSpot's "There was a problem with the request." alone says nothing:
+      // name the search that failed and keep the category, first detail and
+      // correlation id (HubSpot support can look that up).
+      const detail = data.errors?.[0]?.message ?? (data.context ? JSON.stringify(data.context) : "");
       const hint = res.status === 401 ? " (token not accepted: use a HubSpot private app access token, pat-…)" : res.status === 403 ? " (the private app needs the crm.objects.contacts.read scope)" : "";
-      throw new Error(`HubSpot ${res.status}${data.category ? ` ${data.category}` : ""}: ${data.message || "request failed"}${detail ? ` ${detail}` : ""}${hint}`);
+      const ref = data.correlationId ? ` [ref ${data.correlationId}]` : "";
+      throw new Error(`HubSpot ${res.status} on "${what}"${data.category ? ` ${data.category}` : ""}: ${data.message || "request failed"}${detail ? ` ${detail}` : ""}${hint}${ref}`);
     }
     return data.total ?? 0;
   }
@@ -383,41 +389,21 @@ async function inTurn<T>(jobs: (() => Promise<T>)[]): Promise<T[]> {
   return out;
 }
 
-async function syncHubspot(start: string, end: string, metrics: Record<string, number>) {
-  if (!env("HUBSPOT_TOKEN")) throw new Error("HUBSPOT_TOKEN is not set");
+/** One brand's HubSpot account: each website has its own. */
+async function syncHubspot(token: string, start: string, end: string, metrics: Record<string, number>) {
   const from = String(Date.parse(`${start}T00:00:00Z`));
   const to = String(Date.parse(`${addDays(end, 1)}T00:00:00Z`) - 1);
   const between = (propertyName: string) => ({ propertyName, operator: "BETWEEN", value: from, highValue: to });
   const [contacts, organic, mql, sql] = await inTurn([
-    () => hubspotCount([between("createdate")]),
-    () => hubspotCount([between("createdate"), { propertyName: "hs_analytics_source", operator: "EQ", value: "ORGANIC_SEARCH" }]),
-    () => hubspotCount([between("hs_lifecyclestage_marketingqualifiedlead_date")]),
-    () => hubspotCount([between("hs_lifecyclestage_salesqualifiedlead_date")]),
+    () => hubspotCount(token, "new contacts", [between("createdate")]),
+    () => hubspotCount(token, "new contacts from organic", [between("createdate"), { propertyName: "hs_analytics_source", operator: "EQ", value: "ORGANIC_SEARCH" }]),
+    () => hubspotCount(token, "MQLs", [between("hs_lifecyclestage_marketingqualifiedlead_date")]),
+    () => hubspotCount(token, "SQLs", [between("hs_lifecyclestage_salesqualifiedlead_date")]),
   ]);
   metrics["hubspot.newContacts"] = contacts;
   metrics["hubspot.newContactsOrganic"] = organic;
   metrics["hubspot.mql"] = mql;
   metrics["hubspot.sql"] = sql;
-
-  // MQLs / SQLs by brand. One HubSpot portal serves both websites, so the
-  // brand comes from the URL the contact first arrived on. Best effort: a
-  // failure here must not lose the totals above.
-  const prop = env("HUBSPOT_BRAND_PROPERTY") || "hs_analytics_first_url";
-  const brand = (token: string) => ({ propertyName: prop, operator: "CONTAINS_TOKEN", value: `*${token}*` });
-  try {
-    const [mb, ms, sb, ss] = await inTurn([
-      () => hubspotCount([between("hs_lifecyclestage_marketingqualifiedlead_date"), brand("bolderapps")]),
-      () => hubspotCount([between("hs_lifecyclestage_marketingqualifiedlead_date"), brand("synergylabs")]),
-      () => hubspotCount([between("hs_lifecyclestage_salesqualifiedlead_date"), brand("bolderapps")]),
-      () => hubspotCount([between("hs_lifecyclestage_salesqualifiedlead_date"), brand("synergylabs")]),
-    ]);
-    metrics["hubspot.mql.bolder"] = mb;
-    metrics["hubspot.mql.synergy"] = ms;
-    metrics["hubspot.sql.bolder"] = sb;
-    metrics["hubspot.sql.synergy"] = ss;
-  } catch (err) {
-    console.error("[ops] HubSpot brand split failed:", err);
-  }
 }
 
 // --- The snapshot -------------------------------------------------------------------
@@ -446,7 +432,7 @@ export async function syncWeek(weekStart: string, site: KpiSite = "synergy"): Pr
   await Promise.all([
     run("ga4", status.ga4, `Google access (GCP_WORKLOAD_IDENTITY_PROVIDER + GCP_SERVICE_ACCOUNT_EMAIL), ${src.ga4Var}`, () => syncGa4(src.ga4Property(), weekStart, weekEnd, metrics, lists)),
     run("gsc", status.gsc, "Google access (GCP_WORKLOAD_IDENTITY_PROVIDER + GCP_SERVICE_ACCOUNT_EMAIL)", () => syncGsc(src.gscSite(), weekStart, weekEnd, metrics, lists)),
-    ...(src.hubspot ? [run("hubspot", status.hubspot, "HUBSPOT_TOKEN", () => syncHubspot(weekStart, weekEnd, metrics))] : []),
+    run("hubspot", status.hubspot, src.hubspotVar, () => syncHubspot(env(src.hubspotVar).trim(), weekStart, weekEnd, metrics)),
   ]);
 
   const snapshot: KpiSnapshot = {
