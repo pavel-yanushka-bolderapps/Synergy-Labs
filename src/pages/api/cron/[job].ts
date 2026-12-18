@@ -13,13 +13,15 @@
 //   digest     Mondays: the weekly email to OPS_DIGEST_TO
 //   blogs      Mondays: blog tracker -- post list for both sites + last week's
 //              GA4 traffic per post
+//   blog-list  daily: blog tracker post list only, so new posts show up the
+//              day after they are published (traffic stays weekly)
 import type { APIRoute } from "astro";
 import { json } from "../../../lib/ops/auth";
 import { logRun } from "../../../lib/ops/store";
 import { completedWeeks, syncWeek } from "../../../lib/ops/kpi";
 import { draftDue, publishDue, suggestTopics } from "../../../lib/ops/content";
 import { runAndSaveHealth } from "../../../lib/ops/health";
-import { runBlogSync } from "../../../lib/ops/blogs";
+import { runBlogSync, syncBlogList } from "../../../lib/ops/blogs";
 import { emailStatus, sendDigest, sendHealthAlert } from "../../../lib/ops/digest";
 import { loadAll, mondayOf, addDays } from "../../../lib/ops/store";
 
@@ -85,6 +87,20 @@ export const GET: APIRoute = async ({ params, request, url }) => {
       case "blogs": {
         const { list, traffic } = await runBlogSync("Bot", 2);
         return json({ ok: true, list, traffic });
+      }
+      case "blog-list": {
+        const list = await syncBlogList();
+        // Log only when something changed, so the daily run doesn't flood the log.
+        if (list.added || list.gone || list.vineyard) {
+          await logRun({
+            job: "blog-sync",
+            startedAt,
+            ok: true,
+            by: "Bot",
+            summary: `Blog list: ${list.added} new${list.vineyard ? `, ${list.vineyard} location post(s) tagged Vineyard` : ""}${list.gone ? `, ${list.gone} gone` : ""} (${list.synergy} Synergy + ${list.bolder} Bolder)`,
+          });
+        }
+        return json({ ok: true, list });
       }
       case "digest": {
         if (!emailStatus().configured) return json({ ok: true, skipped: "email not configured" });
