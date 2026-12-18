@@ -389,7 +389,10 @@ async function inTurn<T>(jobs: (() => Promise<T>)[]): Promise<T[]> {
   return out;
 }
 
-/** One brand's HubSpot account: each website has its own. */
+/** One brand's HubSpot account: each website has its own.
+ * MQL / SQL dates use HubSpot's hs_v2_date_entered_<stage> properties: the
+ * older hs_lifecyclestage_<stage>_date ones were retired and make the search
+ * API answer a bare 400 "There was a problem with the request." */
 async function syncHubspot(token: string, start: string, end: string, metrics: Record<string, number>) {
   const from = String(Date.parse(`${start}T00:00:00Z`));
   const to = String(Date.parse(`${addDays(end, 1)}T00:00:00Z`) - 1);
@@ -397,8 +400,8 @@ async function syncHubspot(token: string, start: string, end: string, metrics: R
   const [contacts, organic, mql, sql] = await inTurn([
     () => hubspotCount(token, "new contacts", [between("createdate")]),
     () => hubspotCount(token, "new contacts from organic", [between("createdate"), { propertyName: "hs_analytics_source", operator: "EQ", value: "ORGANIC_SEARCH" }]),
-    () => hubspotCount(token, "MQLs", [between("hs_lifecyclestage_marketingqualifiedlead_date")]),
-    () => hubspotCount(token, "SQLs", [between("hs_lifecyclestage_salesqualifiedlead_date")]),
+    () => hubspotCount(token, "MQLs", [between("hs_v2_date_entered_marketingqualifiedlead")]),
+    () => hubspotCount(token, "SQLs", [between("hs_v2_date_entered_salesqualifiedlead")]),
   ]);
   metrics["hubspot.newContacts"] = contacts;
   metrics["hubspot.newContactsOrganic"] = organic;
