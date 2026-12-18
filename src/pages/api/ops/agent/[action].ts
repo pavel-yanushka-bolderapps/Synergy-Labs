@@ -17,6 +17,10 @@
 //   POST pulse                      { week?, text, site? } the one-line weekly pulse
 //                                   (site "synergy" default, or "bolder")
 //   POST submissions                { site, source?, items: [{ id, submittedAt, name, email, ... }] }
+//   GET  requests?status=&site=&open=1   the request board (open=1: not live or pushed back)
+//   GET  friday                     the Friday sync summary (+ Slack-ready text)
+//   POST request                    { title, site, impact: high|medium, requester, details?, sourceUrl?, wantedBy? }
+//   POST request-update             { number | _id, status?, eta?, waitingOn?, impact?, liveUrl?, note? }
 import type { APIRoute } from "astro";
 import { json } from "../../../../lib/ops/auth";
 import { agentFor, dropFile, setFileStatus, setBlogSources, setPulse, importSubmissions, HttpError } from "../../../../lib/ops/agent";
@@ -24,6 +28,7 @@ import { loadBlogs, monthlyBySource, refreshDueDate, blogUrl, SOURCE_LABEL } fro
 import { opsClient, loadAll, loadSiteKpis, addDays, type InboxFile } from "../../../../lib/ops/store";
 import { loadSubmissions } from "../../../../lib/ops/submissions";
 import { buildScorecard, loadWeeklyNotes } from "../../../../lib/ops/scorecard";
+import { createRequest, fridaySummary, isLateRequest, isStuckWaiting, loadRequests, updateRequest, workingDaysSince } from "../../../../lib/ops/requests";
 
 export const prerender = false;
 
@@ -89,6 +94,16 @@ export const GET: APIRoute = async ({ params, request, url }) => {
         return json(files);
       }
 
+      case "requests": {
+        const list = (await loadRequests())
+          .filter((r) => (!q("status") || r.status === q("status")) && (!q("site") || r.site === q("site") || r.site === "both") && (q("open") !== "1" || (r.status !== "live" && r.status !== "pushback")))
+          .map(({ history, ...r }) => ({ ...r, late: isLateRequest(r), waitingDays: r.waitingSince ? workingDaysSince(r.waitingSince) : undefined, stuck: isStuckWaiting(r), lastChange: history?.[history.length - 1] }));
+        return json({ count: list.length, requests: list });
+      }
+
+      case "friday":
+        return json(fridaySummary(await loadRequests()));
+
       case "file": {
         const id = q("id");
         if (!id.startsWith("ops.inbox.")) return json({ error: "Bad id" }, 400);
@@ -119,6 +134,10 @@ export const POST: APIRoute = async ({ params, request }) => {
         return json(await setPulse(agent, body, true));
       case "submissions":
         return json(await importSubmissions(agent, body));
+      case "request":
+        return json(await createRequest(agent, body, { source: "agent", agent: true }));
+      case "request-update":
+        return json(await updateRequest(agent, body, { agent: true }));
     }
   } catch (err) {
     return fail(err);

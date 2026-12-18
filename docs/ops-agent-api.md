@@ -37,6 +37,8 @@ Errors come back as `{"error": "..."}` with a 4xx/5xx status.
 | `refresh-due?days=7` | Posts published (or last refreshed) 11+ months ago, or reaching it within `days`. Most viewed first; `queued: true` if a brief is already open. |
 | `files?kind=blog-refresh&status=new` | Dropped files (no content). Status: `new`, `in-progress`, `done`, `skipped`. |
 | `file?id=ops.inbox.…` | One file with its Markdown content. |
+| `requests?open=1&site=&status=` | The request board: `number, title, site, impact, status, requester, waitingOn, eta, late, waitingDays, stuck, lastChange`. |
+| `friday` | This week's request summary for the Friday sync, plus Slack-ready `text`. |
 
 ## Write
 
@@ -94,12 +96,40 @@ For history the site doesn't have (e.g. from HubSpot). One site per call, up to 
 
 What already exists (so only fill the gaps): **Synergy** Oct 6 → now; **Bolder** Apr 20 → now.
 
+### File a request: `POST request`
+
+Puts an ask on the Ops request board (Intake). Use it for website asks that come up in Slack.
+
+```json
+{ "title": "Exit-intent pop-up on /services", "site": "synergy", "impact": "high", "requester": "Andrew",
+  "details": "…", "sourceUrl": "https://….slack.com/archives/…", "wantedBy": "2026-12-22" }
+```
+
+- `site`: `synergy`, `bolder` or `both`. `impact`: `high` (brings leads) or `medium`.
+- `requester`: `Pavel`, `Andrew`, `Shawn`, `Tulkin` or `Chris`, whose ask it is.
+- Returns the request, with its `number` (R-142).
+
+### Change a request: `POST request-update`
+
+```json
+{ "number": 142, "status": "draft", "eta": "2026-12-23", "waitingOn": "Shawn", "note": "needs the city photos" }
+```
+
+Statuses: `intake → draft → staging → live`, or `pushback`. The board's rules apply to agents too: leaving Intake needs an `eta`; `pushback` needs a reason (`note` or `impactWhy`); moving the ETA later needs a `note`; `live` needs `liveUrl`. `waitingOn: ""` clears it. Every change goes into the request's history under your agent's name.
+
+### Read the board: `GET requests`, `GET friday`
+
+- `GET requests?open=1&site=bolder` lists requests with `late`, `waitingDays` and `stuck` (waiting 3+ working days).
+- `GET friday` is this week's summary: shipped, in staging, late, blocked by person, pushed back, new, plus `text` ready to paste into Slack.
+
 ## Weekly routines this enables
 
 1. **KPI tracker** (Fridays): `GET scorecard`, fill the sheet, then `POST pulse` once per website (`site: "synergy"` and `site: "bolder"`) with one line on what moved.
 2. **Blog tracker** (weekly): `GET blogs`, tag any untagged posts with `POST blog-source`.
 3. **Refresh queue** (weekly): `GET refresh-due`, pick the ones worth refreshing, and `POST file` one `blog-refresh-*.md` brief each.
-4. **Publishing** (Pavel's Claude): `GET files?kind=blog-refresh&status=new`, then `file-status` → `in-progress`, refresh the post, then `file-status` → `done`.
+4. **Friday sync** (Fridays before 10 AM ET): `GET friday`, post its `text` in the sync thread.
+5. **Slack intake** (any time): when someone asks for a website change in Slack, `POST request` with the thread link.
+6. **Publishing** (Pavel's Claude): `GET files?kind=blog-refresh&status=new`, then `file-status` → `in-progress`, refresh the post, then `file-status` → `done`.
 
 ## Admin
 
