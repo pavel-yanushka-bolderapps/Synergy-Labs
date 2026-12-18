@@ -1,9 +1,9 @@
 // The Ops dashboard UI (mounted by src/pages/ops/index.astro). Pick a website
 // (Synergy Labs or Bolder Apps) at the top of the sidebar; every tab -- Overview,
-// Plan, Weekly, Blogs, Content, Forms, Feedback, KPIs, Health, Bots -- then shows
+// Requests, Plan, Weekly, Blogs, Content, Forms, Feedback, KPIs, Health, Bots -- then shows
 // that site's data (forSite() below), all from the single /api/ops/data payload,
 // writing through /api/ops/<action>.
-import { useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
 import { HBars, Legend, LineChart, Sparkline, StackedBars, compact, type Series } from "./charts";
 import { testReason } from "../../lib/ops/formtest";
 
@@ -39,6 +39,7 @@ interface Data {
   digestTo: string;
   inbox?: { newRefresh: number };
   scorecard: { rows: ScoreRow[]; derived: Record<string, { value: number; from?: string } | undefined> };
+  requests?: OpsRequest[];
 }
 
 // ---- Websites ------------------------------------------------------------------
@@ -103,6 +104,7 @@ function forSite(data: Data, site: Site): Data {
     keyResults: data.keyResults.filter((k) => !k.site || k.site === site),
     content: data.content.filter((c) => (c.site ?? "synergy") === site),
     feedback: data.feedback.filter((f) => (/bolderapps/.test(f.host) ? "bolder" : "synergy") === site),
+    requests: (data.requests ?? []).filter((r) => r.site === site || r.site === "both"),
   };
 }
 
@@ -2387,13 +2389,388 @@ function FilesList({ files, reload, setToast }: { files: InboxFile[]; reload: ()
   );
 }
 
+// ---- Requests (the request board) ---------------------------------------------------
+
+type ReqStatus = "intake" | "draft" | "staging" | "live" | "pushback";
+type ReqImpact = "high" | "medium" | "pushback";
+type ReqPerson = "Pavel" | "Andrew" | "Shawn" | "Tulkin" | "Chris";
+type ReqSite = "synergy" | "bolder" | "both";
+interface ReqEvent { _key: string; at: string; by: string; field: string; from?: string; to?: string; note?: string }
+interface OpsRequest {
+  _id: string; _type: "opsRequest"; number: number; title: string; details?: string; site: ReqSite; requester: ReqPerson; source: "form" | "pin" | "agent" | "slack";
+  sourceUrl?: string; pinId?: string; impact: ReqImpact; impactWhy?: string; status: ReqStatus; owner: ReqPerson; waitingOn?: ReqPerson; waitingSince?: string;
+  wantedBy?: string; eta?: string; stagingUrl?: string; liveUrl?: string; prUrl?: string; createdAt: string; createdBy: string; liveAt?: string; pushedBackAt?: string;
+  history?: ReqEvent[]; comments?: Comment[];
+}
+const REQ_COLS: [ReqStatus, string][] = [["intake", "Intake"], ["draft", "Draft"], ["staging", "Staging"], ["live", "Live"], ["pushback", "Pushback"]];
+const REQ_STATUS_LABEL = Object.fromEntries(REQ_COLS) as Record<ReqStatus, string>;
+const REQ_PEOPLE: ReqPerson[] = ["Pavel", "Andrew", "Shawn", "Tulkin", "Chris"];
+const REQ_IMPACT: Record<ReqImpact, { label: string; cls: string }> = {
+  high: { label: "High", cls: "bg-red-50 text-red-800 ring-red-200" },
+  medium: { label: "Medium", cls: "bg-amber-50 text-amber-900 ring-amber-200" },
+  pushback: { label: "Pushback", cls: "bg-neutral-100 text-neutral-600 ring-neutral-300" },
+};
+const REQ_SITE_LABEL: Record<ReqSite, string> = { synergy: "Synergy", bolder: "Bolder", both: "Both sites" };
+const REQ_WAIT_DAYS = 3;
+const reqWorkingDays = (fromIso: string) => {
+  const d = new Date(fromIso); d.setUTCHours(0, 0, 0, 0);
+  const end = new Date(); end.setUTCHours(0, 0, 0, 0);
+  let n = 0;
+  while (d < end) { d.setUTCDate(d.getUTCDate() + 1); if (d.getUTCDay() % 6 !== 0) n++; }
+  return n;
+};
+const reqOpen = (r: OpsRequest) => r.status !== "live" && r.status !== "pushback";
+const reqLate = (r: OpsRequest) => reqOpen(r) && !!r.eta && r.eta < TODAY;
+const reqStuck = (r: OpsRequest) => reqOpen(r) && !!r.waitingOn && !!r.waitingSince && reqWorkingDays(r.waitingSince) >= REQ_WAIT_DAYS;
+const shortDay = (s?: string) => (s ? toDate(s).toLocaleDateString("en-US", { month: "short", day: "numeric", timeZone: "UTC" }) : "");
+const SiteDot = ({ site }: { site: ReqSite }) =>
+  site === "both"
+    ? <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: `linear-gradient(90deg, ${SITES.synergy.secondary} 50%, ${SITES.bolder.primary} 50%)` }} />
+    : <Dot color={site === "bolder" ? SITES.bolder.primary : SITES.synergy.secondary} />;
+const ImpactChip = ({ impact }: { impact: ReqImpact }) => <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset ${REQ_IMPACT[impact].cls}`}>{REQ_IMPACT[impact].label}</span>;
+
+function RequestCard({ r, onOpen }: { r: OpsRequest; onOpen: () => void }) {
+  const late = reqLate(r);
+  const stuck = reqStuck(r);
+  return (
+    <button onClick={onOpen} className="mb-2 block w-full rounded-lg border border-black/[0.08] bg-white p-3 text-left text-sm shadow-[0_1px_0_rgba(0,0,0,0.03)] transition hover:border-neutral-300">
+      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-500">
+        <SiteDot site={r.site} /> {REQ_SITE_LABEL[r.site]} <ImpactChip impact={r.impact} />
+        {r.source === "pin" && <span title="From an on-site pin">◍ pin</span>}
+      </div>
+      <p className="mt-1.5 font-medium leading-snug text-neutral-900">R-{r.number} · {r.title}</p>
+      <div className="mt-2 flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-neutral-500">
+        <span>{r.waitingOn ? <span className={stuck ? "font-semibold text-red-700" : "font-medium text-neutral-800"}>Waiting on {r.waitingOn} · {reqWorkingDays(r.waitingSince ?? r.createdAt)}d</span> : `From ${r.requester}`}</span>
+        <span>
+          {r.status === "live" ? `Live ${shortDay(r.liveAt?.slice(0, 10))}` : r.status === "pushback" ? "" : late ? <span className="font-semibold text-red-700">Late · ETA {shortDay(r.eta)}</span> : r.eta ? `ETA ${shortDay(r.eta)}` : r.wantedBy ? `Wanted ${shortDay(r.wantedBy)}` : "No ETA"}
+        </span>
+      </div>
+    </button>
+  );
+}
+
+const reqInput = "w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm";
+const historyText = (e: ReqEvent) => {
+  const label: Record<string, string> = { status: "Status", eta: "ETA", impact: "Impact", waitingOn: "Waiting on", owner: "Owner", site: "Site" };
+  if (e.field === "created") return e.note ?? "Created";
+  return `${label[e.field] ?? e.field}: ${e.from ?? "—"} → ${e.to ?? "—"}`;
+};
+
+/** A status change that needs something first: an ETA, a reason or the live URL. */
+type ReqMove = { to: ReqStatus; eta: string; note: string; liveUrl: string };
+
+function RequestPanel({ item, onClose, onSaved, setToast }: { item: OpsRequest; onClose: () => void; onSaved: () => void; setToast: (s: string) => void }) {
+  const [r, setR] = useState(item);
+  const [busy, setBusy] = useState(false);
+  const [move, setMove] = useState<ReqMove | null>(null);
+  const [etaDraft, setEtaDraft] = useState<{ eta: string; note: string } | null>(null);
+  const [waitDraft, setWaitDraft] = useState<{ who: string; note: string } | null>(null);
+  const save = async (fields: Record<string, unknown>) => {
+    setBusy(true);
+    try {
+      setR(await api<OpsRequest>("request-update", { _id: r._id, ...fields }));
+      onSaved();
+      return true;
+    } catch (e: any) {
+      setToast(e.message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+  const startMove = (to: ReqStatus) => {
+    if (to === r.status) return;
+    const needsEta = to !== "intake" && to !== "pushback" && !r.eta;
+    const needs = needsEta || to === "pushback" || (to === "live" && !r.liveUrl);
+    if (!needs) return void save({ status: to });
+    setMove({ to, eta: r.eta ?? "", note: "", liveUrl: r.liveUrl ?? (r.sourceUrl && !/feedback=/.test(r.sourceUrl) && !/slack\.com/.test(r.sourceUrl) ? r.sourceUrl : "") });
+  };
+  const confirmMove = async () => {
+    if (!move) return;
+    const ok = await save({ status: move.to, ...(move.eta && move.eta !== r.eta ? { eta: move.eta } : {}), ...(move.note ? { note: move.note, ...(move.to === "pushback" ? { impactWhy: move.note } : {}) } : {}), ...(move.liveUrl ? { liveUrl: move.liveUrl } : {}) });
+    if (ok) setMove(null);
+  };
+  const history = [...(r.history ?? [])].reverse();
+  const field = (label: string, child: ReactNode) => <label className="block text-sm"><span className="mb-1 block text-neutral-600">{label}</span>{child}</label>;
+  const urlField = (k: "sourceUrl" | "stagingUrl" | "liveUrl" | "prUrl", label: string) =>
+    field(label, <input className={reqInput} defaultValue={r[k] ?? ""} placeholder="https://…" onBlur={(e) => e.target.value.trim() !== (r[k] ?? "") && save({ [k]: e.target.value.trim() })} />);
+
+  return (
+    <Modal title={`R-${r.number}`} onClose={onClose} wide>
+      <div className="grid gap-6 md:grid-cols-[1fr_300px]">
+        <div className="min-w-0">
+          <input className="w-full rounded-lg border border-transparent px-2 py-1 font-display text-2xl hover:border-neutral-200 focus:border-neutral-300" defaultValue={r.title} onBlur={(e) => e.target.value.trim() && e.target.value.trim() !== r.title && save({ title: e.target.value.trim() })} aria-label="Title" />
+          <div className="mt-3 flex flex-wrap gap-1.5" role="group" aria-label="Status">
+            {REQ_COLS.map(([k, l]) => (
+              <button key={k} disabled={busy} onClick={() => startMove(k)} className={`rounded-lg px-3 py-1.5 text-sm font-medium ring-1 transition ${r.status === k ? "bg-primary-green text-white ring-primary-green" : "bg-white text-neutral-700 ring-neutral-200 hover:bg-neutral-50"}`}>{l}</button>
+            ))}
+          </div>
+          {move && (
+            <div className="mt-3 space-y-2 rounded-xl bg-amber-50 p-3 text-sm">
+              <p className="font-medium text-amber-900">Move to {REQ_STATUS_LABEL[move.to]}</p>
+              {move.to !== "intake" && move.to !== "pushback" && !r.eta && field("ETA (required)", <input type="date" className={reqInput} value={move.eta} onChange={(e) => setMove({ ...move, eta: e.target.value })} />)}
+              {move.to === "pushback" && field("Why is it pushed back? (the requester sees this)", <textarea rows={2} className={reqInput} value={move.note} onChange={(e) => setMove({ ...move, note: e.target.value })} placeholder="No lead path; About gets 1% of form starts" />)}
+              {move.to === "live" && !r.liveUrl && field("Live URL (required)", <input className={reqInput} value={move.liveUrl} onChange={(e) => setMove({ ...move, liveUrl: e.target.value })} placeholder="https://www.synergylabs.co/…" />)}
+              <div className="flex gap-2">
+                <Btn disabled={busy || (move.to === "pushback" && !move.note.trim()) || (move.to !== "intake" && move.to !== "pushback" && !r.eta && !move.eta) || (move.to === "live" && !r.liveUrl && !move.liveUrl.trim())} onClick={confirmMove}>Move</Btn>
+                <Btn kind="ghost" onClick={() => setMove(null)}>Cancel</Btn>
+              </div>
+            </div>
+          )}
+          {r.status === "pushback" && r.impactWhy && <p className="mt-3 rounded-lg bg-neutral-50 px-3 py-2 text-sm"><b>Pushed back:</b> {r.impactWhy}</p>}
+          <div className="mt-4">
+            {field("Details", <textarea rows={5} className={reqInput} defaultValue={r.details ?? ""} onBlur={(e) => e.target.value !== (r.details ?? "") && save({ details: e.target.value })} />)}
+          </div>
+          <div className="mt-3 grid gap-3 sm:grid-cols-2">
+            {urlField("sourceUrl", "Page or Slack link")}
+            {urlField("stagingUrl", "Staging URL")}
+            {urlField("liveUrl", "Live URL")}
+            {urlField("prUrl", "Pull request")}
+          </div>
+          <Comments doc={r} onSaved={onSaved} />
+          <div className="mt-6 border-t border-neutral-100 pt-4">
+            <p className="mb-2 text-xs font-semibold uppercase tracking-wider text-neutral-500">History</p>
+            <ol className="space-y-2 border-l-2 border-neutral-100 pl-4 text-sm">
+              {history.map((e) => (
+                <li key={e._key}>
+                  <p>{historyText(e)}{e.note && e.field !== "created" ? <span className="text-neutral-600">: {e.note}</span> : null}</p>
+                  <p className="text-xs text-neutral-400">{new Date(e.at).toLocaleString([], { month: "short", day: "numeric", hour: "2-digit", minute: "2-digit" })} · {e.by}</p>
+                </li>
+              ))}
+            </ol>
+          </div>
+        </div>
+        <div className="space-y-3">
+          {field("Lead-gen impact",
+            <select className={reqInput} value={r.impact} disabled={busy} onChange={(e) => (e.target.value === "pushback" ? startMove("pushback") : save({ impact: e.target.value }))}>
+              <option value="high">High</option><option value="medium">Medium</option><option value="pushback">Pushback</option>
+            </select>)}
+          {field("Site",
+            <select className={reqInput} value={r.site} disabled={busy} onChange={(e) => save({ site: e.target.value })}>
+              <option value="synergy">Synergy</option><option value="bolder">Bolder</option><option value="both">Both sites</option>
+            </select>)}
+          {field("ETA", etaDraft ? (
+            <div className="space-y-2 rounded-lg bg-amber-50 p-2">
+              <input type="date" className={reqInput} value={etaDraft.eta} onChange={(e) => setEtaDraft({ ...etaDraft, eta: e.target.value })} />
+              {r.eta && (!etaDraft.eta || etaDraft.eta > r.eta) && <input className={reqInput} placeholder="Why does it move? (required)" value={etaDraft.note} onChange={(e) => setEtaDraft({ ...etaDraft, note: e.target.value })} />}
+              <div className="flex gap-2">
+                <Btn disabled={busy || (!!r.eta && (!etaDraft.eta || etaDraft.eta > r.eta) && !etaDraft.note.trim())} onClick={async () => (await save({ eta: etaDraft.eta, note: etaDraft.note })) && setEtaDraft(null)}>Save</Btn>
+                <Btn kind="ghost" onClick={() => setEtaDraft(null)}>Cancel</Btn>
+              </div>
+            </div>
+          ) : (
+            <button className={`${reqInput} text-left ${reqLate(r) ? "font-semibold text-red-700" : ""}`} onClick={() => setEtaDraft({ eta: r.eta ?? "", note: "" })}>{r.eta ? `${shortDay(r.eta)}${reqLate(r) ? " · late" : ""}` : "Set an ETA…"}</button>
+          ))}
+          {field("Waiting on", waitDraft ? (
+            <div className="space-y-2 rounded-lg bg-neutral-50 p-2">
+              <select className={reqInput} value={waitDraft.who} onChange={(e) => setWaitDraft({ ...waitDraft, who: e.target.value })}>
+                <option value="">Nobody</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}
+              </select>
+              <input className={reqInput} placeholder="For what? (optional)" value={waitDraft.note} onChange={(e) => setWaitDraft({ ...waitDraft, note: e.target.value })} />
+              <div className="flex gap-2">
+                <Btn disabled={busy} onClick={async () => (await save({ waitingOn: waitDraft.who, note: waitDraft.note })) && setWaitDraft(null)}>Save</Btn>
+                <Btn kind="ghost" onClick={() => setWaitDraft(null)}>Cancel</Btn>
+              </div>
+            </div>
+          ) : (
+            <button disabled={!reqOpen(r)} className={`${reqInput} text-left disabled:text-neutral-400 ${reqStuck(r) ? "font-semibold text-red-700" : ""}`} onClick={() => setWaitDraft({ who: r.waitingOn ?? "", note: "" })}>
+              {r.waitingOn ? `${r.waitingOn} · ${reqWorkingDays(r.waitingSince ?? r.createdAt)} working day(s)` : "Nobody"}
+            </button>
+          ))}
+          {field("Requester", <select className={reqInput} value={r.requester} disabled={busy} onChange={(e) => save({ requester: e.target.value })}>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select>)}
+          {field("Owner", <select className={reqInput} value={r.owner} disabled={busy} onChange={(e) => save({ owner: e.target.value })}>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select>)}
+          {field("Wanted by", <input type="date" className={reqInput} defaultValue={r.wantedBy ?? ""} onBlur={(e) => e.target.value !== (r.wantedBy ?? "") && save({ wantedBy: e.target.value })} />)}
+          {r.sourceUrl && <a href={r.sourceUrl} target="_blank" rel="noreferrer" className="block rounded-lg bg-primary-green px-3 py-2 text-center text-sm font-medium text-white hover:bg-secondary-green">{r.source === "pin" ? "Open the pin on the page ↗" : "Open link ↗"}</a>}
+          <p className="text-xs text-neutral-500">Filed by {r.createdBy} {new Date(r.createdAt).toLocaleDateString()} · from {r.source}</p>
+          <Btn kind="danger" onClick={async () => { if (confirm(`Delete R-${r.number}? Its history goes too.`)) { await api("delete", { _id: r._id }); onSaved(); onClose(); } }}>Delete</Btn>
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function NewRequest({ site, user, onClose, onCreated }: { site: Site; user: string; onClose: () => void; onCreated: (r: OpsRequest) => void }) {
+  const [v, setV] = useState<Record<string, any>>({ site, impact: "high", requester: REQ_PEOPLE.includes(user as ReqPerson) ? user : "Pavel" });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const submit = async () => {
+    setBusy(true); setErr("");
+    try { onCreated(await api<OpsRequest>("request-create", v)); } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title="New request" onClose={onClose}>
+      <Form
+        value={v}
+        onChange={setV}
+        fields={[
+          { k: "title", label: "What's needed" },
+          { k: "site", label: "Site", type: "select", options: [["synergy", "Synergy"], ["bolder", "Bolder"], ["both", "Both sites"]] },
+          { k: "impact", label: "Lead-gen impact", type: "select", options: [["high", "High: brings leads"], ["medium", "Medium"]] },
+          { k: "requester", label: "Whose ask", type: "select", options: REQ_PEOPLE.map((p) => [p, p] as [string, string]) },
+          { k: "wantedBy", label: "Needed by", type: "date" },
+          { k: "sourceUrl", label: "Page or Slack link (https://…)" },
+          { k: "details", label: "Details", type: "textarea" },
+        ]}
+      />
+      {err && <p className="mt-3 text-sm text-red-700">{err}</p>}
+      <div className="mt-4 flex gap-2"><Btn disabled={busy || !String(v.title ?? "").trim()} onClick={submit}>Add to Intake</Btn><Btn kind="ghost" onClick={onClose}>Cancel</Btn></div>
+    </Modal>
+  );
+}
+
+interface FridayData { weekStart: string; shipped: OpsRequest[]; staging: OpsRequest[]; blocked: { person: string; items: (OpsRequest & { days: number })[] }[]; late: OpsRequest[]; added: OpsRequest[]; pushedBack: OpsRequest[]; open: number; text: string }
+
+function FridayModal({ onClose, onOpen }: { onClose: () => void; onOpen: (id: string) => void }) {
+  const [d, setD] = useState<FridayData | null>(null);
+  const [err, setErr] = useState("");
+  const [copied, setCopied] = useState(false);
+  useEffect(() => void api<FridayData>("friday").then(setD).catch((e) => setErr(e.message)), []);
+  const row = (r: OpsRequest, extra?: ReactNode) => (
+    <li key={r._id}><button className="text-left hover:underline" onClick={() => onOpen(r._id)}><SiteDot site={r.site} /> R-{r.number} {r.title}</button>{extra && <span className="text-neutral-500"> · {extra}</span>}</li>
+  );
+  const sec = (title: string, items: ReactNode[], tone = "") => items.length ? (
+    <div><p className={`mb-1 text-sm font-semibold ${tone}`}>{title}</p><ul className="space-y-1 text-sm">{items}</ul></div>
+  ) : null;
+  return (
+    <Modal title={d ? `Friday sync · week of ${shortDay(d.weekStart)}` : "Friday sync"} onClose={onClose} wide>
+      {err && <p className="text-sm text-red-700">{err}</p>}
+      {!d && !err && <p className="text-sm text-neutral-500">Loading…</p>}
+      {d && (
+        <>
+          <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
+            {[["Shipped", d.shipped.length], ["In staging", d.staging.length], ["Late", d.late.length], ["Open", d.open]].map(([l, n]) => (
+              <div key={l as string} className="rounded-xl bg-neutral-50 p-3"><p className="text-xs text-neutral-500">{l}</p><p className={`text-2xl font-semibold ${l === "Late" && n ? "text-red-700" : ""}`}>{n}</p></div>
+            ))}
+          </div>
+          <div className="grid gap-5 md:grid-cols-2">
+            {sec(`Shipped this week (${d.shipped.length})`, d.shipped.map((r) => row(r, r.liveUrl ? <a className="underline" href={r.liveUrl} target="_blank" rel="noreferrer">live ↗</a> : undefined)))}
+            {sec(`In staging (${d.staging.length})`, d.staging.map((r) => row(r, r.eta ? `ETA ${shortDay(r.eta)}` : undefined)))}
+            {sec(`Late (${d.late.length})`, d.late.map((r) => row(r, `ETA was ${shortDay(r.eta)}`)), "text-red-700")}
+            {d.blocked.map((b) => <Fragment key={b.person}>{sec(`Waiting on ${b.person} (${b.items.length})`, b.items.map((r) => row(r, <span className={r.days >= REQ_WAIT_DAYS ? "font-semibold text-red-700" : ""}>{r.days} working day{r.days === 1 ? "" : "s"}</span>)))}</Fragment>)}
+            {sec(`Pushed back this week (${d.pushedBack.length})`, d.pushedBack.map((r) => row(r, r.impactWhy)))}
+            {sec(`New this week (${d.added.length})`, d.added.map((r) => row(r, `from ${r.requester}`)))}
+          </div>
+          {!d.shipped.length && !d.staging.length && !d.late.length && !d.blocked.length && !d.added.length && <Empty>Nothing on the board this week yet.</Empty>}
+          <div className="mt-6 border-t border-neutral-100 pt-4">
+            <div className="mb-2 flex items-center justify-between gap-2">
+              <p className="text-xs font-semibold uppercase tracking-wider text-neutral-500">For Slack</p>
+              <Btn kind="ghost" onClick={async () => { try { await navigator.clipboard.writeText(d.text); setCopied(true); } catch { setCopied(false); } }}>{copied ? "Copied" : "Copy"}</Btn>
+            </div>
+            <pre className="max-h-64 overflow-auto whitespace-pre-wrap rounded-lg bg-neutral-50 p-3 text-xs">{d.text}</pre>
+          </div>
+        </>
+      )}
+    </Modal>
+  );
+}
+
+function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site: Site; user: string; reload: () => void; setToast: (s: string) => void }) {
+  const [impact, setImpact] = useState("");
+  const [waiting, setWaiting] = useState("");
+  const [requester, setRequester] = useState("");
+  const [q, setQ] = useState("");
+  const [view, setView] = useState<"board" | "table">(() => { try { return localStorage.getItem("ops.requests.view") === "table" ? "table" : "board"; } catch { return "board"; } });
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [friday, setFriday] = useState(false);
+  const [showOldLive, setShowOldLive] = useState(false);
+  useEffect(() => { try { localStorage.setItem("ops.requests.view", view); } catch {} }, [view]);
+  const all = data.requests ?? [];
+  const twoWeeksAgo = new Date(Date.now() - 14 * DAY).toISOString();
+  const list = all.filter((r) =>
+    (!impact || r.impact === impact) && (!waiting || r.waitingOn === waiting) && (!requester || r.requester === requester) &&
+    (!q || `${r.number} ${r.title} ${r.details ?? ""}`.toLowerCase().includes(q.toLowerCase())) &&
+    (showOldLive || r.status !== "live" || (r.liveAt ?? r.createdAt) >= twoWeeksAgo)
+  );
+  const opened = all.find((r) => r._id === openId);
+  const late = all.filter(reqLate).length;
+  const stuck = all.filter(reqStuck).length;
+  const sel = "rounded-lg border border-neutral-300 bg-white px-2 py-1.5 text-sm";
+  const sortRank: Record<ReqStatus, number> = { intake: 0, draft: 1, staging: 2, live: 4, pushback: 3 };
+  const tableRows = [...list].sort((a, b) => sortRank[a.status] - sortRank[b.status] || (a.eta ?? "9").localeCompare(b.eta ?? "9") || b.number - a.number);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {[
+          ["Open", all.filter(reqOpen).length, ""],
+          ["High impact, open", all.filter((r) => reqOpen(r) && r.impact === "high").length, ""],
+          ["Late", late, late ? "text-red-700" : ""],
+          [`Waiting ${REQ_WAIT_DAYS}+ working days`, stuck, stuck ? "text-red-700" : ""],
+        ].map(([l, n, tone]) => (
+          <div key={l as string} className="rounded-xl border border-black/[0.07] bg-white p-4"><p className="text-xs font-medium text-neutral-500">{l}</p><p className={`mt-1 text-2xl font-semibold ${tone}`}>{n}</p></div>
+        ))}
+      </div>
+      <Card
+        title={`Requests · ${SITES[site].name} and both sites`}
+        sub="Every ask in one place. Pins left on the site land in Intake by themselves; Marky files from Slack through the agent API."
+        action={<div className="flex flex-wrap gap-2"><Btn kind="ghost" onClick={() => setFriday(true)}>Friday sync</Btn><Btn onClick={() => setAdding(true)}>New request</Btn></div>}
+      >
+        <div className="mb-4 flex flex-wrap items-center gap-2">
+          <input type="search" className={`${sel} min-w-[180px] flex-1`} placeholder="Search requests…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search requests" />
+          <select className={sel} value={impact} onChange={(e) => setImpact(e.target.value)} aria-label="Impact"><option value="">Any impact</option><option value="high">High</option><option value="medium">Medium</option><option value="pushback">Pushback</option></select>
+          <select className={sel} value={waiting} onChange={(e) => setWaiting(e.target.value)} aria-label="Waiting on"><option value="">Waiting on anyone</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select>
+          <select className={sel} value={requester} onChange={(e) => setRequester(e.target.value)} aria-label="Requester"><option value="">Any requester</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select>
+          <div role="radiogroup" aria-label="View" className="flex rounded-lg bg-neutral-100 p-0.5 text-sm">
+            {(["board", "table"] as const).map((k) => <button key={k} role="radio" aria-checked={view === k} onClick={() => setView(k)} className={`rounded-md px-3 py-1 capitalize ${view === k ? "bg-white shadow-sm" : "text-neutral-600"}`}>{k}</button>)}
+          </div>
+        </div>
+        {!all.length && <Empty>No requests yet. Add one, or leave a pin on the site.</Empty>}
+        {!!all.length && view === "board" && (
+          <div className="grid gap-3 overflow-x-auto pb-2" style={{ gridTemplateColumns: "repeat(5, minmax(180px, 1fr))" }}>
+            {REQ_COLS.map(([k, l]) => {
+              const col = list.filter((r) => r.status === k).sort((a, b) => k === "live" ? (b.liveAt ?? "").localeCompare(a.liveAt ?? "") : Number(reqLate(b)) - Number(reqLate(a)) || (a.impact === "high" ? -1 : 0) - (b.impact === "high" ? -1 : 0) || (a.eta ?? "9").localeCompare(b.eta ?? "9"));
+              return (
+                <div key={k} className="min-h-[160px] rounded-xl bg-neutral-100/70 p-2">
+                  <p className="mb-2 flex justify-between px-1 text-xs font-semibold text-neutral-600">{l}<span className="font-normal text-neutral-400">{col.length}</span></p>
+                  {col.map((r) => <RequestCard key={r._id} r={r} onOpen={() => setOpenId(r._id)} />)}
+                  {k === "live" && !showOldLive && all.some((r) => r.status === "live" && (r.liveAt ?? r.createdAt) < twoWeeksAgo) && (
+                    <button className="w-full px-1 text-left text-xs text-neutral-500 hover:text-neutral-800" onClick={() => setShowOldLive(true)}>Show older than 2 weeks</button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+        {!!all.length && view === "table" && (
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead><tr className="border-b border-neutral-200 text-left text-xs text-neutral-500">{["#", "Request", "Site", "Impact", "Status", "Waiting on", "ETA", "From", "Age"].map((h) => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
+              <tbody>
+                {tableRows.map((r) => (
+                  <tr key={r._id} onClick={() => setOpenId(r._id)} className="cursor-pointer border-b border-neutral-100 hover:bg-neutral-50">
+                    <td className="px-2 py-2 text-neutral-500">R-{r.number}</td>
+                    <td className="px-2 py-2 font-medium">{r.title}</td>
+                    <td className="whitespace-nowrap px-2 py-2"><span className="inline-flex items-center gap-1.5"><SiteDot site={r.site} />{REQ_SITE_LABEL[r.site]}</span></td>
+                    <td className="px-2 py-2"><ImpactChip impact={r.impact} /></td>
+                    <td className="px-2 py-2">{REQ_STATUS_LABEL[r.status]}</td>
+                    <td className={`whitespace-nowrap px-2 py-2 ${reqStuck(r) ? "font-semibold text-red-700" : ""}`}>{r.waitingOn ? `${r.waitingOn} · ${reqWorkingDays(r.waitingSince ?? r.createdAt)}d` : ""}</td>
+                    <td className={`whitespace-nowrap px-2 py-2 ${reqLate(r) ? "font-semibold text-red-700" : ""}`}>{shortDay(r.eta)}</td>
+                    <td className="px-2 py-2">{r.requester}</td>
+                    <td className="whitespace-nowrap px-2 py-2 text-neutral-500">{Math.round((Date.now() - Date.parse(r.createdAt)) / DAY)}d</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        <p className="mt-3 text-xs text-neutral-500">Leaving Intake needs an ETA · pushing back or moving an ETA later needs a reason · Live needs the live URL · “waiting on” turns red after {REQ_WAIT_DAYS} working days. Every change is kept in the request’s history.</p>
+      </Card>
+      {opened && <RequestPanel key={opened._id} item={opened} onClose={() => setOpenId(null)} onSaved={reload} setToast={setToast} />}
+      {adding && <NewRequest site={site} user={user} onClose={() => setAdding(false)} onCreated={(r) => { setAdding(false); reload(); setOpenId(r._id); setToast(`Added R-${r.number}`); }} />}
+      {friday && <FridayModal onClose={() => setFriday(false)} onOpen={(id) => { setFriday(false); setOpenId(id); }} />}
+    </div>
+  );
+}
+
 // ---- App -----------------------------------------------------------------------------------
 
-const TABS = ["Overview", "Plan", "Weekly", "Blogs", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
+const TABS = ["Overview", "Requests", "Plan", "Weekly", "Blogs", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
 type Tab = (typeof TABS)[number];
-const TAB_ICON: Record<Tab, string> = { Overview: "◎", Plan: "▤", Weekly: "▦", Blogs: "¶", Content: "✎", Forms: "✉", Feedback: "◍", KPIs: "↗", Health: "♥", Bots: "⚙" };
+const TAB_ICON: Record<Tab, string> = { Overview: "◎", Requests: "☰", Plan: "▤", Weekly: "▦", Blogs: "¶", Content: "✎", Forms: "✉", Feedback: "◍", KPIs: "↗", Health: "♥", Bots: "⚙" };
 const TAB_SUB: Record<Tab, (host: string) => string> = {
   Overview: (h) => `${h}: MQLs first, every task ties to a key result.`,
+  Requests: (h) => `Every ask for ${h} from Andrew, Shawn, Tulkin and Chris: lead-gen impact, ETA, who it's waiting on.`,
   Plan: (h) => `Who does what for ${h}, week by week, through year-end. Tasks without a website show on both.`,
   Weekly: (h) => `The Q4 OKR sheet’s weekly numbers for ${h}, filled in automatically.`,
   Blogs: (h) => `Every post on ${h}: source, traffic since publish, and the 11-month refresh queue.`,
@@ -2495,7 +2872,8 @@ export default function OpsApp({ user }: { user: string }) {
         <nav className="flex gap-1 overflow-x-auto px-2 pb-2 lg:flex-1 lg:flex-col lg:overflow-visible lg:px-3">
           {TABS.map((t) => {
             const badge =
-              t === "Feedback" ? view?.feedback.filter((f) => f.status !== "done").length
+              t === "Requests" ? view?.requests?.filter((r) => reqLate(r) || reqStuck(r)).length
+              : t === "Feedback" ? view?.feedback.filter((f) => f.status !== "done").length
               : t === "Health" ? (site === "synergy" ? view?.health?.checks.filter((c) => !c.ok).length : 0)
               : t === "Content" ? view?.content.filter((c) => c.status === "review").length
               : t === "Blogs" && site === "synergy" ? data?.inbox?.newRefresh
@@ -2504,7 +2882,7 @@ export default function OpsApp({ user }: { user: string }) {
               <button key={t} onClick={() => setTab(t)} className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition ${tab === t ? "bg-white/[0.12] text-white" : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
                 <span className="hidden w-4 text-center text-white/60 lg:inline" aria-hidden>{TAB_ICON[t]}</span>
                 {t}
-                {!!badge && <span className={`ml-auto rounded-full px-1.5 text-[10px] font-semibold ${t === "Health" ? "bg-red-500" : "bg-orange-500"} text-white`}>{badge}</span>}
+                {!!badge && <span className={`ml-auto rounded-full px-1.5 text-[10px] font-semibold ${t === "Health" || t === "Requests" ? "bg-red-500" : "bg-orange-500"} text-white`}>{badge}</span>}
               </button>
             );
           })}
@@ -2528,6 +2906,7 @@ export default function OpsApp({ user }: { user: string }) {
       {data && view && (
         <>
           {tab === "Overview" && <Overview key={site} data={view} open={open} sync={() => sync(1)} site={site} />}
+          {tab === "Requests" && <RequestsTab key={site} data={view} site={site} user={user} reload={load} setToast={setToast} />}
           {tab === "Plan" && <Plan key={site} data={view} open={open} />}
           {tab === "Weekly" && <WeeklyTab key={site} data={view} reload={load} site={site} />}
           {tab === "Blogs" && <BlogsTab key={site} data={view} site={site} setToast={setToast} />}

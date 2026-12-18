@@ -7,10 +7,11 @@
 //
 // Recipients: OPS_DIGEST_TO (comma-separated). Sender: OPS_FROM_EMAIL, else
 // CONTACT_FROM_EMAIL -- it must be on a domain verified in Resend.
-import { Resend } from "resend";
 import { loadAll, mondayOf, opsClient, type KeyResult, type KpiSnapshot } from "./store";
 import { METRICS } from "./kpi";
 import { SITE, type Check, type Health } from "./health";
+import { sendTo, emailWrap } from "./mail";
+import { loadRequests, isLateRequest, isStuckWaiting, workingDaysSince, WAIT_DAYS, type OpsRequest } from "./requests";
 
 const env = (k: string) => process.env[k] || (import.meta.env as Record<string, string | undefined>)[k] || "";
 
@@ -23,11 +24,8 @@ export function emailStatus() {
 
 async function send(subject: string, html: string) {
   const to = env("OPS_DIGEST_TO").split(",").map((s) => s.trim()).filter(Boolean);
-  if (!env("RESEND_API_KEY") || !to.length) throw new Error("Email not configured: set RESEND_API_KEY and OPS_DIGEST_TO");
-  const from = env("OPS_FROM_EMAIL") || env("CONTACT_FROM_EMAIL");
-  if (!from) throw new Error("Email not configured: set OPS_FROM_EMAIL (or CONTACT_FROM_EMAIL)");
-  const { error } = await new Resend(env("RESEND_API_KEY")).emails.send({ from, to, subject, html });
-  if (error) throw new Error(`Resend: ${error.message}`);
+  if (!to.length) throw new Error("Email not configured: set OPS_DIGEST_TO");
+  await sendTo(to, subject, html);
 }
 
 const esc = (s: unknown) => String(s ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]!);
@@ -38,13 +36,7 @@ const dateLabel = (s: string) => new Date(`${s}T00:00:00Z`).toLocaleDateString("
 const H2 = (t: string) => `<h2 style="font:600 13px/1.4 Arial,sans-serif;letter-spacing:.08em;text-transform:uppercase;color:#6b7280;margin:28px 0 8px">${t}</h2>`;
 const list = (items: string[], empty: string) =>
   items.length ? `<ul style="margin:0;padding-left:18px">${items.map((i) => `<li style="margin:4px 0">${i}</li>`).join("")}</ul>` : `<p style="color:#6b7280;margin:0">${empty}</p>`;
-const wrap = (title: string, body: string) => `<!doctype html><html><body style="margin:0;background:#f6f7f6">
-<div style="max-width:640px;margin:0 auto;padding:24px;font:15px/1.5 Arial,sans-serif;color:#1b1b1b">
-<p style="margin:0;color:#007244;font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase">Website Ops</p>
-<h1 style="font:500 26px/1.25 Georgia,serif;margin:4px 0 0">${title}</h1>
-${body}
-<p style="margin-top:32px"><a href="${SITE()}/ops" style="background:#0a332c;color:#fff;padding:10px 16px;border-radius:8px;text-decoration:none">Open Website Ops</a></p>
-</div></body></html>`;
+const wrap = (title: string, body: string) => emailWrap(title, body);
 
 function krLine(kr: KeyResult, kpis: KpiSnapshot[]) {
   const snap = kr.metric ? kpis.find((k) => k.metrics?.[kr.metric!] !== undefined) : undefined;
@@ -56,7 +48,7 @@ function krLine(kr: KeyResult, kpis: KpiSnapshot[]) {
 
 /** Builds the weekly digest. Returned rather than sent so the UI can preview it. */
 export async function buildDigest() {
-  const data = await loadAll();
+  const [data, requests] = await Promise.all([loadAll(), loadRequests().catch(() => [] as OpsRequest[])]);
   const health = await opsClient().getDocument<Health>("ops.health.latest");
   const thisWeek = mondayOf(new Date());
   const weekAgo = Date.now() - 7 * 86_400_000;
@@ -85,6 +77,22 @@ export async function buildDigest() {
   const failedRuns = runs.filter((r) => !r.ok);
   const spend = runs.reduce((s, r) => s + (r.costUsd ?? 0), 0);
 
+  const openReq = requests.filter((r) => r.status !== "live" && r.status !== "pushback");
+  const lateReq = openReq.filter((r) => isLateRequest(r));
+  const stuckReq = openReq.filter((r) => isStuckWaiting(r)).sort((a, b) => (a.waitingOn ?? "").localeCompare(b.waitingOn ?? ""));
+  const shippedReq = requests.filter((r) => r.status === "live" && r.liveAt && Date.parse(r.liveAt) > weekAgo);
+  const intakeReq = openReq.filter((r) => r.status === "intake");
+  const reqLine = (r: OpsRequest) => `R-${r.number} ${esc(r.title)} <span style="color:#6b7280">(${r.site === "both" ? "both sites" : r.site === "bolder" ? "Bolder" : "Synergy"})</span>`;
+  const requestsHtml = requests.length
+    ? [
+        H2(`Requests · ${openReq.length} open`),
+        lateReq.length ? `<p style="margin:8px 0 2px;color:#b91c1c"><b>Late (${lateReq.length})</b></p>` + list(lateReq.map((r) => `${reqLine(r)}, ETA was ${dateLabel(r.eta!)}`), "") : "",
+        stuckReq.length ? `<p style="margin:8px 0 2px"><b>Waiting ${WAIT_DAYS}+ working days (${stuckReq.length})</b></p>` + list(stuckReq.map((r) => `<b>${esc(r.waitingOn)}</b>: ${reqLine(r)}, ${workingDaysSince(r.waitingSince!)} days`), "") : "",
+        `<p style="margin:8px 0 2px"><b>Shipped last 7 days (${shippedReq.length})</b></p>` + list(shippedReq.map((r) => (r.liveUrl ? `✅ <a href="${esc(r.liveUrl)}">${reqLine(r)}</a>` : `✅ ${reqLine(r)}`)), "Nothing went live."),
+        intakeReq.length ? `<p style="margin:8px 0 2px"><b>In Intake, no ETA yet (${intakeReq.length})</b></p>` + list(intakeReq.slice(0, 8).map(reqLine), "") : "",
+      ].join("")
+    : "";
+
   const body = [
     H2("Key results"),
     list(data.keyResults.map((kr) => krLine(kr, data.kpis)), "No key results yet."),
@@ -104,6 +112,7 @@ export async function buildDigest() {
     H2(`This week · ${dateLabel(thisWeek)}`),
     list(open.map((t) => `<b>${t.owner}</b>: ${esc(t.title)}${t.status === "blocked" ? ' <span style="color:#b91c1c">(blocked)</span>' : ""}`), "No open tasks."),
     overdue.length ? H2(`Overdue (${overdue.length})`) + list(overdue.map((t) => `<b>${t.owner}</b>: ${esc(t.title)} <span style="color:#6b7280">(due ${dateLabel(t.endWeek)})</span>`), "") : "",
+    requestsHtml,
     H2("Site health"),
     health ? list(failing.map((c) => `❌ ${esc(c.group)} · ${esc(c.name)}: ${esc(c.detail)}`), `✅ All ${health.checks.length} checks pass.`) : `<p style="color:#6b7280;margin:0">Not checked yet.</p>`,
     H2("Bots last 7 days"),
@@ -111,7 +120,7 @@ export async function buildDigest() {
     failedRuns.length ? list(failedRuns.slice(0, 5).map((r) => `${esc(r.summary)}`), "") : "",
   ].join("\n");
 
-  const subject = `Website Ops · week of ${dateLabel(thisWeek)}${review.length ? ` · ${review.length} to approve` : ""}${failing.length ? ` · ${failing.length} health issue${failing.length > 1 ? "s" : ""}` : ""}`;
+  const subject = `Website Ops · week of ${dateLabel(thisWeek)}${lateReq.length ? ` · ${lateReq.length} late request${lateReq.length > 1 ? "s" : ""}` : ""}${review.length ? ` · ${review.length} to approve` : ""}${failing.length ? ` · ${failing.length} health issue${failing.length > 1 ? "s" : ""}` : ""}`;
   return { subject, html: wrap(`Weekly digest · ${dateLabel(thisWeek)}`, body) };
 }
 

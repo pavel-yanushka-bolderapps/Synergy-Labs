@@ -55,7 +55,7 @@ function withCdnFallback(api: SanityClient, cdn: SanityClient) {
   }
 }
 
-export const OPS_TYPES = ["opsKeyResult", "opsTask", "opsContent", "opsRun", "opsKpi", "opsFeedback", "opsSubmission", "opsWeekly", "opsBlog", "opsInbox"] as const;
+export const OPS_TYPES = ["opsKeyResult", "opsTask", "opsContent", "opsRun", "opsKpi", "opsFeedback", "opsSubmission", "opsWeekly", "opsBlog", "opsInbox", "opsRequest"] as const;
 export type OpsType = (typeof OPS_TYPES)[number];
 
 const PREFIX: Record<OpsType, string> = {
@@ -69,6 +69,7 @@ const PREFIX: Record<OpsType, string> = {
   opsWeekly: "ops.weekly.",
   opsBlog: "ops.blog.",
   opsInbox: "ops.inbox.",
+  opsRequest: "ops.request.",
 };
 
 export const newId = (type: OpsType, suffix: string = randomUUID().slice(0, 12)) => PREFIX[type] + suffix;

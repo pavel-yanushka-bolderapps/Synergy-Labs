@@ -33,6 +33,9 @@
 //   POST file-status       { id, status, note?, publishedUrl? }
 //   POST pulse             { week, text, site? } the weekly one-line pulse
 //   GET  agents            how many agent tokens are set (never the tokens)
+//   GET  friday            the Friday sync summary of the request board (+ Slack text)
+//   POST request-create    { title, site, impact, requester?, details?, sourceUrl?, wantedBy? }
+//   POST request-update    { _id, ...fields, note? } (status, eta, impact, waitingOn... see lib/ops/requests.ts)
 import type { APIRoute } from "astro";
 import { waitUntil } from "@vercel/functions";
 import { checkPassword, currentUser, json, PEOPLE, signIn, signOut } from "../../../lib/ops/auth";
@@ -47,11 +50,13 @@ import { buildScorecard, DERIVED_METRICS, loadWeeklyNotes, weeklyField } from ".
 import { blogPeriodTotals, blogPostLive, blogPostWeeks, loadBlogs, monthlyBySource, runBlogSync, refreshDueDate, weeksSinceYearStart } from "../../../lib/ops/blogs";
 import { agentCount, dropFile, setBlogSources, setFileStatus, setPulse, HttpError } from "../../../lib/ops/agent";
 import type { InboxFile } from "../../../lib/ops/store";
+import { createRequest, fridaySummary, loadRequests, requestFromPin, updateRequest } from "../../../lib/ops/requests";
 
 export const prerender = false;
 
 /** Fields a person may set on each type; everything else is dropped. */
-const EDITABLE: Record<Exclude<OpsType, "opsRun" | "opsKpi" | "opsSubmission" | "opsWeekly" | "opsBlog" | "opsInbox">, string[]> = {
+// Requests change through request-update instead (it enforces the board's rules and keeps history).
+const EDITABLE: Record<Exclude<OpsType, "opsRun" | "opsKpi" | "opsSubmission" | "opsWeekly" | "opsBlog" | "opsInbox" | "opsRequest">, string[]> = {
   opsKeyResult: ["title", "objective", "metric", "baseline", "target", "current", "unit", "dueDate", "owner", "order", "code", "stretch", "andrewKr", "kind", "cumulative", "targetDate", "site"],
   opsTask: ["title", "owner", "keyResult", "status", "startWeek", "endWeek", "recurring", "notes", "dueDate", "andrewKr", "site"],
   opsContent: ["title", "kind", "keyword", "brief", "week", "status", "keyResult", "targetPath", "publishAt", "notes", "site"],
@@ -63,13 +68,14 @@ export const GET: APIRoute = async ({ params, cookies, url }) => {
   if (!user) return json({ error: "Sign in" }, 401);
 
   if (params.action === "data") {
-    const [data, bolderKpis, forms, notes, blogs, newRefresh] = await Promise.all([
+    const [data, bolderKpis, forms, notes, blogs, newRefresh, requests] = await Promise.all([
       loadAll(),
       loadSiteKpis("bolder"),
       loadSubmissions(),
       loadWeeklyNotes(),
       loadBlogs().catch(() => []),
       opsClient().fetch<number>(`count(*[_type == "opsInbox" && _id in path("ops.**") && kind == "blog-refresh" && status == "new"])`),
+      loadRequests().catch(() => []),
     ]);
     const metrics: Record<string, { label: string; format?: string }> = { ...METRICS, ...DERIVED_METRICS };
     for (const e of ga4Events()) metrics[eventMetric(e)] = { label: `GA4 event: ${e}` };
@@ -88,6 +94,7 @@ export const GET: APIRoute = async ({ params, cookies, url }) => {
       sourcesBolder: { ...sourceStatus("bolder"), ...shared },
       digestTo: emailStatus().to,
       inbox: { newRefresh },
+      requests,
     });
   }
   if (params.action === "blogs") {
@@ -123,6 +130,7 @@ export const GET: APIRoute = async ({ params, cookies, url }) => {
     return json(await loadPost(id));
   }
   if (params.action === "me") return json({ user });
+  if (params.action === "friday") return json(fridaySummary(await loadRequests()));
   if (params.action === "submissions") return json(await loadSubmissions());
   if (params.action === "bolder") {
     const metrics = { ...METRICS };
@@ -285,6 +293,8 @@ export const POST: APIRoute = async ({ params, cookies, request, url }) => {
         };
         const created = await c.create(Object.fromEntries(Object.entries(doc).filter(([, v]) => v !== undefined)) as typeof doc);
         await logRun({ job: "feedback", ok: true, by: user, summary: `${user} left feedback #${doc.number} on ${doc.path}`, details: title.slice(0, 200) });
+        // Every new pin is also a request on the board, linked back to the pin.
+        await requestFromPin(user, doc);
         return json(created);
       }
 
@@ -345,6 +355,12 @@ export const POST: APIRoute = async ({ params, cookies, request, url }) => {
         }
         return json(await runBlogSync(user, weeks));
       }
+
+      case "request-create":
+        return json(await createRequest(user, body));
+
+      case "request-update":
+        return json(await updateRequest(user, body));
 
       case "blog-source":
         return json(await setBlogSources(user, body, false));
