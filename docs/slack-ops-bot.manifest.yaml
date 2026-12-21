@@ -1,0 +1,32 @@
+# Slack app for the @ops bot (code: src/lib/ops/slack.ts, endpoint: /api/ops/slack/events).
+# api.slack.com/apps -> Create New App -> From a manifest -> pick the workspace -> paste this.
+# Then: Install to Workspace, and put into Vercel (Production):
+#   SLACK_BOT_TOKEN      = OAuth & Permissions -> Bot User OAuth Token (xoxb-…)
+#   SLACK_SIGNING_SECRET = Basic Information -> App Credentials -> Signing Secret
+# Invite it to a channel with /invite @ops.
+display_information:
+  name: Ops
+  description: Files tasks on the Website Ops board. Write "@ops <what needs doing>".
+  background_color: "#0a332c"
+features:
+  bot_user:
+    display_name: ops
+    always_online: true
+oauth_config:
+  scopes:
+    bot:
+      - app_mentions:read
+      - chat:write
+      - channels:history
+      - groups:history
+      - files:read
+      - users:read
+      - reactions:write
+settings:
+  event_subscriptions:
+    request_url: https://www.synergylabs.co/api/ops/slack/events
+    bot_events:
+      - app_mention
+  org_deploy_enabled: false
+  socket_mode_enabled: false
+  token_rotation_enabled: false
