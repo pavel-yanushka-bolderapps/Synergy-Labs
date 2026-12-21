@@ -3008,7 +3008,11 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
   const [status, setStatus] = useState<ReqStatus | "">("");
   const [f, setF] = useState({ impact: "", site: "", owner: "", waiting: "", requester: "" });
   const [q, setQ] = useState("");
-  const [openId, setOpenId] = useState<string | null>(null);
+  // "#synergy/Tasks/R-52" (links from the Slack bot and emails) opens that task.
+  const [openId, setOpenId] = useState<string | null>(() => {
+    const m = /\/Tasks\/R-(\d+)$/i.exec(decodeURIComponent(location.hash));
+    return m ? (data.requests ?? []).find((r) => r.number === Number(m[1]))?._id ?? null : null;
+  });
   const [adding, setAdding] = useState<ReqStatus | null>(null);
   const [friday, setFriday] = useState(false);
   const [showOldLive, setShowOldLive] = useState(false);
