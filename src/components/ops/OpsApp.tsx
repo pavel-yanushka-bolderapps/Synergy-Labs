@@ -3,7 +3,7 @@
 // Tasks (the request board), Plan, Weekly, Blogs, Content, Forms, Feedback, KPIs, Health, Bots -- then shows
 // that site's data (forSite() below), all from the single /api/ops/data payload,
 // writing through /api/ops/<action>.
-import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type ReactNode } from "react";
+import { Fragment, createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type ReactNode } from "react";
 import { HBars, Legend, LineChart, Sparkline, StackedBars, compact, type Series } from "./charts";
 import { testReason } from "../../lib/ops/formtest";
 
@@ -49,10 +49,13 @@ interface Data {
  * --color-primary-green / --color-secondary-green, so overriding those two on
  * the root re-colours the sidebar, buttons and active states in one place.
  */
-const SITES: Record<Site, { name: string; short: string; host: string; url: string; primary: string; secondary: string }> = {
-  synergy: { name: "Synergy Labs", short: "Synergy", host: "synergylabs.co", url: "https://www.synergylabs.co", primary: "#0a332c", secondary: "#007244" },
-  bolder: { name: "Bolder Apps", short: "Bolder", host: "bolderapps.com", url: "https://www.bolderapps.com", primary: "#c2410c", secondary: "#9a3412" },
+const SITES: Record<Site, { name: string; short: string; host: string; url: string; primary: string; secondary: string; sidebar: string; accent: string; logo: string }> = {
+  synergy: { name: "Synergy Labs", short: "Synergy", host: "synergylabs.co", url: "https://www.synergylabs.co", primary: "#0a332c", secondary: "#007244", sidebar: "#0a332c", accent: "#6ee7b7", logo: "/images/synergy-labs-logo.webp" },
+  bolder: { name: "Bolder Apps", short: "Bolder", host: "bolderapps.com", url: "https://www.bolderapps.com", primary: "#e3261f", secondary: "#c11f19", sidebar: "#0b0b0b", accent: "#ff3b30", logo: "/images/bolder-apps-logo.png" },
 };
+/** Which website's look the page is in: Bolder gets the black-and-red board, Synergy the green one. */
+const SiteCtx = createContext<Site>("synergy");
+const useBolder = () => useContext(SiteCtx) === "bolder";
 
 /**
  * The payload as one website sees it. HubSpot is one account for both brands
@@ -2460,17 +2463,25 @@ const Ic = ({ n, className = "h-4 w-4" }: { n: keyof typeof ICONS; className?: s
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${className}`} aria-hidden="true">{ICONS[n]}</svg>
 );
 
-/** The round coloured flag that marks a status (column headers, list groups, pills). */
-const StatusIcon = ({ s, size = 20 }: { s: ReqStatus; size?: number }) => (
+/** Bolder's board marks a status with a plain dot instead of a flag. */
+const BOLDER_STATUS_DOT: Record<ReqStatus, string> = { intake: "#111111", draft: "#a3a3a3", staging: "#f97316", live: "#22c55e", pushback: "#d4d4d4" };
+
+/** The round coloured flag that marks a status (column headers, list groups, pills); a dot on Bolder. */
+const StatusIcon = ({ s, size = 20 }: { s: ReqStatus; size?: number }) => useBolder() ? (
+  <span className="inline-flex shrink-0 items-center justify-center" style={{ width: size, height: size }}><span className="h-2.5 w-2.5 rounded-full" style={{ background: BOLDER_STATUS_DOT[s] }} /></span>
+) : (
   <span className="inline-flex shrink-0 items-center justify-center rounded-full text-white" style={{ background: REQ_STATUS_META[s].color, width: size, height: size }}>
     <Ic n="flag" className="h-[60%] w-[60%]" />
   </span>
 );
-const StatusPill = ({ s }: { s: ReqStatus }) => (
-  <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${REQ_STATUS_META[s].tint} ${REQ_STATUS_META[s].text}`}>
-    <span className="h-1.5 w-1.5 rounded-full" style={{ background: REQ_STATUS_META[s].color }} />{REQ_STATUS_LABEL[s]}
+function StatusPill({ s }: { s: ReqStatus }) {
+  const bolder = useBolder();
+  return (
+  <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${bolder ? "bg-neutral-100 text-neutral-800" : `${REQ_STATUS_META[s].tint} ${REQ_STATUS_META[s].text}`}`}>
+    <span className="h-1.5 w-1.5 rounded-full" style={{ background: bolder ? BOLDER_STATUS_DOT[s] : REQ_STATUS_META[s].color }} />{REQ_STATUS_LABEL[s]}
   </span>
-);
+  );
+}
 /** A soft pill with a leading dot, as on the cards. */
 const Tag = ({ cls, dot, children, title }: { cls: string; dot?: string | ReactNode; children: ReactNode; title?: string }) => (
   <span title={title} className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>
@@ -2484,12 +2495,13 @@ const IMPACT_TAG: Record<ReqImpact, { cls: string; dot: string }> = {
 };
 const ImpactChip = ({ impact }: { impact: ReqImpact }) => <Tag cls={IMPACT_TAG[impact].cls} dot={IMPACT_TAG[impact].dot} title="Lead-gen impact">{REQ_IMPACT[impact].label}</Tag>;
 const SiteTag = ({ site }: { site: ReqSite }) => (
-  <Tag cls={site === "bolder" ? "bg-orange-50 text-orange-800" : site === "synergy" ? "bg-emerald-50 text-emerald-800" : "bg-neutral-100 text-neutral-700"} dot={<SiteDot site={site} />}>{REQ_SITE_LABEL[site]}</Tag>
+  <Tag cls={useBolder() ? "bg-neutral-100 text-neutral-800" : site === "bolder" ? "bg-orange-50 text-orange-800" : site === "synergy" ? "bg-emerald-50 text-emerald-800" : "bg-neutral-100 text-neutral-700"} dot={<SiteDot site={site} />}>{REQ_SITE_LABEL[site]}</Tag>
 );
 
 function Avatar({ name, role, size = 26 }: { name: string; role?: string; size?: number }) {
+  const bolder = useBolder();
   return (
-    <span title={role ? `${role}: ${name}` : name} className="inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white" style={{ background: PERSON_COLOR[name as ReqPerson] ?? "#525252", width: size, height: size, fontSize: size * 0.4 }}>
+    <span title={role ? `${role}: ${name}` : name} className="inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white" style={{ background: bolder ? "#111111" : PERSON_COLOR[name as ReqPerson] ?? "#525252", width: size, height: size, fontSize: size * 0.4 }}>
       {name[0]}
     </span>
   );
@@ -2856,6 +2868,7 @@ const tableValue = (r: OpsRequest, c: TableCol): string | number =>
   c === "status" ? STATUS_RANK[r.status] : c === "impact" ? IMPACT_RANK[r.impact] : c === "age" ? -Date.parse(r.createdAt) : c === "eta" ? r.eta ?? "9" : c === "number" ? r.number : String(r[c] ?? "~");
 
 function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site: Site; user: string; reload: () => void; setToast: (s: string) => void }) {
+  const bolder = site === "bolder";
   const stored = <T extends string>(k: string, ok: readonly T[], def: T): T => { try { const v = localStorage.getItem(k) as T; return ok.includes(v) ? v : def; } catch { return def; } };
   const [view, setView] = useState<ReqView>(() => { const v = stored("ops.requests.view", ["kanban", "list", "table", "board"] as const, "kanban"); return v === "board" ? "kanban" : v; });
   const [sort, setSort] = useState<ReqSort>(() => stored("ops.requests.sort", REQ_SORTS.map(([k]) => k), "priority"));
@@ -2929,11 +2942,11 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
         {([
           ["Open", all.filter(reqOpen).length, "", "intake"],
-          ["High impact, open", all.filter((r) => reqOpen(r) && r.impact === "high").length, "", "draft"],
+          ["High impact, open", all.filter((r) => reqOpen(r) && r.impact === "high").length, bolder ? "text-primary-green" : "", "draft"],
           ["Late", late, late ? "text-red-700" : "", "staging"],
           [`Waiting ${REQ_WAIT_DAYS}+ working days`, stuck, stuck ? "text-red-700" : "", "pushback"],
         ] as [string, number, string, ReqStatus][]).map(([l, n, tone]) => (
-          <div key={l} className="rounded-2xl border border-black/[0.07] bg-white px-4 py-3"><p className="text-xs font-medium text-neutral-500">{l}</p><p className={`mt-0.5 text-2xl font-semibold ${tone}`}>{n}</p></div>
+          <div key={l} className={`rounded-2xl border border-black/[0.07] bg-white ${bolder ? "px-5 py-4" : "px-4 py-3"}`}><p className={`font-medium text-neutral-500 ${bolder ? "text-sm" : "text-xs"}`}>{l}</p><p className={`mt-0.5 ${bolder ? "text-3xl font-extrabold tracking-tight" : "text-2xl font-semibold"} ${tone}`}>{n}</p></div>
         ))}
       </div>
 
@@ -2957,15 +2970,15 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
         <div className="flex flex-wrap items-center gap-3 px-5 py-4">
           <label className="relative min-w-[200px] flex-1 sm:max-w-xs">
             <Ic n="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
-            <input type="search" className="w-full rounded-xl border border-neutral-200 bg-white py-2 pl-9 pr-3 text-sm placeholder:text-neutral-400 focus:border-primary-green/50 focus:outline-none focus:ring-2 focus:ring-primary-green/10" placeholder="Search tasks…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search tasks" />
+            <input type="search" className={`w-full rounded-xl border py-2 pl-9 pr-3 text-sm ${bolder ? "border-transparent bg-neutral-100" : "border-neutral-200 bg-white"} placeholder:text-neutral-400 focus:border-primary-green/50 focus:outline-none focus:ring-2 focus:ring-primary-green/10`} placeholder="Search tasks…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search tasks" />
           </label>
           <span className="hidden h-6 w-px bg-neutral-200 sm:block" />
           <div role="radiogroup" aria-label="Status" className="flex flex-wrap gap-1">
             {([["", "All tasks"], ...REQ_COLS] as [ReqStatus | "", string][]).map(([k, l]) => {
               const n = k ? filtered.filter((r) => r.status === k).length : filtered.length;
               return (
-                <button key={k || "all"} role="radio" aria-checked={status === k} onClick={() => setStatus(k)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition ${status === k ? "bg-neutral-900/[0.06] text-neutral-900" : "text-neutral-500 hover:text-neutral-800"}`}>
-                  {l}<span className="text-xs font-normal text-neutral-400">{n}</span>
+                <button key={k || "all"} role="radio" aria-checked={status === k} onClick={() => setStatus(k)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition ${status === k ? (bolder ? "bg-neutral-900 text-white" : "bg-neutral-900/[0.06] text-neutral-900") : "text-neutral-500 hover:text-neutral-800"}`}>
+                  {l}<span className={`text-xs font-normal ${status === k && bolder ? "text-white/60" : "text-neutral-400"}`}>{n}</span>
                 </button>
               );
             })}
@@ -3006,17 +3019,21 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
                 const col = inCol(k);
                 const over = overCol === k && dragId && all.find((r) => r._id === dragId)?.status !== k;
                 return (
-                  <div key={k} {...dropOn(k)} className={`flex min-h-[220px] min-w-[236px] flex-1 flex-col rounded-2xl p-2 transition ${over ? "bg-primary-green/[0.07] ring-2 ring-primary-green/30" : "bg-neutral-50"}`}>
-                    <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-black/[0.06] bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                  <div key={k} {...dropOn(k)} className={`flex min-h-[220px] min-w-[236px] flex-1 flex-col rounded-2xl p-2 transition ${over ? "bg-primary-green/[0.07] ring-2 ring-primary-green/30" : bolder ? "bg-neutral-100/80" : "bg-neutral-50"}`}>
+                    <div className={`mb-2 flex items-center gap-2.5 px-3.5 py-3 ${bolder ? "" : "rounded-xl border border-black/[0.06] bg-white shadow-[0_1px_2px_rgba(0,0,0,0.03)]"}`}>
                       <StatusIcon s={k} />
                       <span className="font-semibold text-neutral-900">{l}</span>
-                      <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600">{col.length} {col.length === 1 ? "task" : "tasks"}</span>
+                      {bolder
+                        ? <span className="flex h-6 min-w-6 items-center justify-center rounded-full bg-white px-1.5 text-xs font-medium text-neutral-700">{col.length}</span>
+                        : <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600">{col.length} {col.length === 1 ? "task" : "tasks"}</span>}
                       <button onClick={() => setAdding(k)} className="ml-auto rounded-md p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-800" aria-label={`Add a task to ${l}`}><Ic n="plus" /></button>
                     </div>
                     <div className="flex flex-1 flex-col gap-2.5">
                       {col.map(card)}
                       {over && <div className="h-16 rounded-xl border-2 border-dashed border-primary-green/30" />}
-                      {!col.length && !over && <p className="px-2 py-6 text-center text-xs text-neutral-400">Drop a card here</p>}
+                      {!col.length && !over && (bolder
+                        ? <div className="flex flex-1 items-center justify-center rounded-xl border-2 border-dashed border-neutral-200 text-sm text-neutral-400">Drop a card here</div>
+                        : <p className="px-2 py-6 text-center text-xs text-neutral-400">Drop a card here</p>)}
                     </div>
                   </div>
                 );
@@ -3117,7 +3134,19 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
 
 const TABS = ["Overview", "Tasks", "Plan", "Weekly", "Blogs", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
 type Tab = (typeof TABS)[number];
-const TAB_ICON: Record<Tab, string> = { Overview: "◎", Tasks: "☰", Plan: "▤", Weekly: "▦", Blogs: "¶", Content: "✎", Forms: "✉", Feedback: "◍", KPIs: "↗", Health: "♥", Bots: "⚙" };
+const TAB_ICON: Record<Tab, ReactNode> = {
+  Overview: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /></>,
+  Tasks: ICONS.kanban,
+  Plan: <path d="M4 6h16M4 12h10M4 18h13" />,
+  Weekly: ICONS.calendar,
+  Blogs: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>,
+  Content: <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4ZM13.5 6.5l4 4" />,
+  Forms: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
+  Feedback: ICONS.comment,
+  KPIs: <path d="m3 17 6-6 4 4 8-8M15 7h6v6" />,
+  Health: <path d="M3 12h4l3-7 4 14 3-7h4" />,
+  Bots: <><rect x="4" y="8" width="16" height="12" rx="2" /><path d="M12 8V4M9 14h.01M15 14h.01M2 14h2M20 14h2" /></>,
+};
 const TAB_SUB: Record<Tab, (host: string) => string> = {
   Overview: (h) => `${h}: MQLs first, every task ties to a key result.`,
   Tasks: (h) => `Every ask for ${h} from Andrew, Shawn, Tulkin and Chris: lead-gen impact, ETA, who it's waiting on.`,
@@ -3194,14 +3223,19 @@ export default function OpsApp({ user }: { user: string }) {
   const open = (d: any) => setEditing(d && !d._id && (d._type === "opsTask" || d._type === "opsContent") && !d.site ? { ...d, site } : d);
 
   return (
-    <div className="min-h-screen lg:flex" style={{ "--color-primary-green": theme.primary, "--color-secondary-green": theme.secondary } as CSSProperties}>
-      <aside className="sticky top-0 z-30 bg-primary-green text-white transition-colors lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-56 lg:flex-col">
+    <SiteCtx.Provider value={site}>
+    <div data-site={site} className="min-h-screen lg:flex" style={{ "--color-primary-green": theme.primary, "--color-secondary-green": theme.secondary } as CSSProperties}>
+      {/* Bolder's look is all sans: its headings drop the serif display face. */}
+      <style>{`[data-site=bolder] :is(h1,h2,h3,h4,.font-display){font-family:var(--font-sans);font-weight:700;letter-spacing:-0.02em}`}</style>
+      <aside className="sticky top-0 z-30 text-white transition-colors lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-56 lg:flex-col" style={{ background: theme.sidebar }}>
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 lg:block lg:px-5 lg:pb-4 lg:pt-6">
           <div>
-            <p className="text-[10px] font-semibold uppercase tracking-[0.18em] text-white/60">Website Ops</p>
-            <p className="font-display text-2xl leading-tight">{theme.name}</p>
+            <p className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-[0.18em] text-white/55">{site === "bolder" && <span className="h-1.5 w-1.5 rounded-full" style={{ background: theme.accent }} />}Website Ops</p>
+            {site === "synergy"
+              ? <span className="mt-2 inline-flex rounded-lg bg-white px-2.5 py-1.5"><img src={theme.logo} alt={theme.name} className="h-7 w-auto" /></span>
+              : <img src={theme.logo} alt={theme.name} className="mt-2.5 h-6 w-auto" />}
           </div>
-          <div role="radiogroup" aria-label="Website" className="flex rounded-lg bg-black/20 p-0.5 text-xs font-medium lg:mt-3">
+          <div role="radiogroup" aria-label="Website" className={`flex rounded-lg p-0.5 text-xs font-medium lg:mt-4 ${site === "bolder" ? "bg-white/[0.08]" : "bg-black/20"}`}>
             {(Object.keys(SITES) as Site[]).map((k) => (
               <button
                 key={k}
@@ -3230,24 +3264,27 @@ export default function OpsApp({ user }: { user: string }) {
               : t === "Blogs" && site === "synergy" ? data?.inbox?.newRefresh
               : 0;
             return (
-              <button key={t} onClick={() => setTab(t)} className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition ${tab === t ? "bg-white/[0.12] text-white" : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
-                <span className="hidden w-4 text-center text-white/60 lg:inline" aria-hidden>{TAB_ICON[t]}</span>
+              <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined} className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition ${tab === t ? (site === "bolder" ? "bg-white/[0.09] text-white" : "bg-white/[0.12] text-white") : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className="hidden h-[18px] w-[18px] shrink-0 lg:block" style={{ color: tab === t ? theme.accent : undefined }} aria-hidden="true">{TAB_ICON[t]}</svg>
                 {t}
                 {!!badge && <span className={`ml-auto rounded-full px-1.5 text-[10px] font-semibold ${t === "Health" || t === "Tasks" ? "bg-red-500" : "bg-orange-500"} text-white`}>{badge}</span>}
               </button>
             );
           })}
         </nav>
-        <div className="hidden border-t border-white/10 px-5 py-4 text-sm lg:block">
-          <p className="text-white/80">{user}</p>
-          <button className="text-xs text-white/50 hover:text-white" onClick={() => api("logout", {}).then(() => location.reload())}>Sign out</button>
+        <div className="hidden items-center gap-3 border-t border-white/10 px-5 py-4 text-sm lg:flex">
+          <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full bg-white/10 font-semibold text-white">{user.slice(0, 1)}</span>
+          <div>
+            <p className="font-medium text-white/90">{user}</p>
+            <button className="text-xs text-white/50 hover:text-white" onClick={() => api("logout", {}).then(() => location.reload())}>Sign out</button>
+          </div>
         </div>
       </aside>
 
       <main className="min-w-0 flex-1 px-4 pb-16 sm:px-6 lg:ml-56 lg:px-8">
       <header className="flex flex-wrap items-end justify-between gap-3 pb-5 pt-6">
         <div>
-          <h1 className="text-3xl">{tab}</h1>
+          <h1 className={site === "bolder" ? "text-4xl" : "text-3xl"}>{tab}{site === "bolder" && <span style={{ color: theme.accent }}>.</span>}</h1>
           <p className="mt-1 text-sm text-neutral-500">{TAB_SUB[tab](theme.host)}</p>
         </div>
       </header>
@@ -3342,5 +3379,6 @@ export default function OpsApp({ user }: { user: string }) {
         .prose-ops th { background: #fafafa; }
       `}</style>
     </div>
+    </SiteCtx.Provider>
   );
 }
