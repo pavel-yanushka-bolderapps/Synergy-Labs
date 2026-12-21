@@ -40,6 +40,7 @@ interface Data {
   inbox?: { newRefresh: number };
   scorecard: { rows: ScoreRow[]; derived: Record<string, { value: number; from?: string } | undefined> };
   requests?: OpsRequest[];
+  blogPlans?: BlogPlan[];
 }
 
 // ---- Websites ------------------------------------------------------------------
@@ -108,6 +109,7 @@ function forSite(data: Data, site: Site): Data {
     content: data.content.filter((c) => (c.site ?? "synergy") === site),
     feedback: data.feedback.filter((f) => (/bolderapps/.test(f.host) ? "bolder" : "synergy") === site),
     requests: (data.requests ?? []).filter((r) => r.site === site || r.site === "both"),
+    blogPlans: (data.blogPlans ?? []).filter((p) => p.site === site),
   };
 }
 
@@ -2463,6 +2465,14 @@ const Ic = ({ n, className = "h-4 w-4" }: { n: keyof typeof ICONS; className?: s
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${className}`} aria-hidden="true">{ICONS[n]}</svg>
 );
 
+/** A symbol per stage, so each column reads at a glance: inbox, pencil, eye, check, undo. */
+const STATUS_GLYPH: Record<ReqStatus, ReactNode> = {
+  intake: <><path d="M3 13h5l1.5 3h5L16 13h5" /><path d="M5 5h14l2 8v6H3v-6l2-8Z" /></>,
+  draft: <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4Z" />,
+  staging: <><path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12Z" /><circle cx="12" cy="12" r="3" /></>,
+  live: <path d="m5 12.5 4.5 4.5L19 7" />,
+  pushback: <><path d="M9 14 4 9l5-5" /><path d="M4 9h11a5 5 0 0 1 0 10h-3" /></>,
+};
 /** Bolder's board marks a status with a plain dot instead of a flag. */
 const BOLDER_STATUS_DOT: Record<ReqStatus, string> = { intake: "#111111", draft: "#a3a3a3", staging: "#f97316", live: "#22c55e", pushback: "#d4d4d4" };
 
@@ -2471,7 +2481,7 @@ const StatusIcon = ({ s, size = 20 }: { s: ReqStatus; size?: number }) => useBol
   <span className="inline-flex shrink-0 items-center justify-center" style={{ width: size, height: size }}><span className="h-2.5 w-2.5 rounded-full" style={{ background: BOLDER_STATUS_DOT[s] }} /></span>
 ) : (
   <span className="inline-flex shrink-0 items-center justify-center rounded-full text-white" style={{ background: REQ_STATUS_META[s].color, width: size, height: size }}>
-    <Ic n="flag" className="h-[60%] w-[60%]" />
+    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2.2} strokeLinecap="round" strokeLinejoin="round" className="h-[58%] w-[58%]" aria-hidden="true">{STATUS_GLYPH[s]}</svg>
   </span>
 );
 function StatusPill({ s }: { s: ReqStatus }) {
@@ -3130,14 +3140,189 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
   );
 }
 
+// ---- Blog plan (the Plan tab: calendar of planned and published posts) -------------------
+
+type PlanSource = "adaptify" | "redrover" | "internal";
+type PlanStatus = "planned" | "writing" | "review" | "scheduled" | "published";
+interface BlogPlan { _id: string; _type: "opsBlogPlan"; site: Site; date: string; title: string; source: PlanSource; status: PlanStatus; keyword?: string; url?: string; notes?: string; externalId?: string; createdBy?: string; updatedBy?: string }
+/** One card on the calendar: a planned post, or a published one from the blog tracker. */
+type PlanEntry = { key: string; date: string; title: string; source: PlanSource | "vineyard" | "none"; status: PlanStatus; keyword?: string; url?: string; plan?: BlogPlan };
+
+const PLAN_SOURCE: Record<PlanEntry["source"], { label: string; cls: string; dot: string }> = {
+  adaptify: { label: "Adaptify", cls: "bg-indigo-50 text-indigo-700", dot: "#4f46e5" },
+  redrover: { label: "Red Rover", cls: "bg-rose-50 text-rose-700", dot: "#e11d48" },
+  internal: { label: "Internal", cls: "bg-emerald-50 text-emerald-800", dot: "#059669" },
+  vineyard: { label: "Vineyard", cls: "bg-purple-50 text-purple-700", dot: "#9333ea" },
+  none: { label: "Untagged", cls: "bg-neutral-100 text-neutral-600", dot: "#a3a3a3" },
+};
+const PLAN_STATUS: Record<PlanStatus, { label: string; cls: string }> = {
+  planned: { label: "Planned", cls: "bg-orange-50 text-orange-700 ring-orange-200" },
+  writing: { label: "Writing", cls: "bg-blue-50 text-blue-700 ring-blue-200" },
+  review: { label: "Review", cls: "bg-amber-50 text-amber-800 ring-amber-200" },
+  scheduled: { label: "Scheduled", cls: "bg-violet-50 text-violet-700 ring-violet-200" },
+  published: { label: "Published", cls: "bg-emerald-50 text-emerald-700 ring-emerald-200" },
+};
+const PLAN_SOURCES: PlanSource[] = ["adaptify", "redrover", "internal"];
+const monthStart = (s: string) => `${s.slice(0, 7)}-01`;
+const addMonths = (s: string, n: number) => { const d = toDate(monthStart(s)); d.setUTCMonth(d.getUTCMonth() + n); return iso(d); };
+const WEEKDAY = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+
+function PlanCard({ e, onOpen }: { e: PlanEntry; onOpen: () => void }) {
+  const src = PLAN_SOURCE[e.source];
+  return (
+    <button onClick={onOpen} className="block w-full rounded-xl border border-black/[0.07] bg-white p-2.5 text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-neutral-300 hover:shadow-md">
+      <div className="flex flex-wrap items-center justify-between gap-1">
+        <span className={`inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[11px] font-medium ${src.cls}`}><span className="h-1.5 w-1.5 rounded-full" style={{ background: src.dot }} />{src.label}</span>
+        <span className={`rounded-md px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset ${PLAN_STATUS[e.status].cls}`}>{PLAN_STATUS[e.status].label}</span>
+      </div>
+      <p className="mt-1.5 line-clamp-3 text-[13px] font-medium leading-snug text-neutral-900">{e.title}</p>
+      {e.keyword && <p className="mt-1.5 truncate rounded-md bg-neutral-50 px-1.5 py-1 text-[11px] text-neutral-500">{e.keyword}</p>}
+    </button>
+  );
+}
+
+function PlanEditor({ item, site, onClose, onSaved, setToast }: { item: Partial<BlogPlan>; site: Site; onClose: () => void; onSaved: () => void; setToast: (s: string) => void }) {
+  const [v, setV] = useState<Record<string, any>>({ site, source: "internal", status: "planned", ...item });
+  const [busy, setBusy] = useState(false);
+  const save = async () => {
+    setBusy(true);
+    try {
+      await api("save", { _type: "opsBlogPlan", ...(item._id ? { _id: item._id } : {}), site: v.site, date: v.date, title: String(v.title ?? "").trim(), source: v.source, status: v.status, keyword: v.keyword ?? "", url: v.url ?? "", notes: v.notes ?? "" });
+      setToast(item._id ? "Saved" : `Planned for ${shortDay(v.date)}`);
+      onSaved(); onClose();
+    } catch (e: any) { setToast(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={item._id ? "Planned post" : "Plan a blog post"} onClose={onClose}>
+      <Form
+        value={v}
+        onChange={setV}
+        fields={[
+          { k: "title", label: "Title" },
+          { k: "date", label: "Publish date", type: "date" },
+          { k: "source", label: "Source", type: "select", options: PLAN_SOURCES.map((s) => [s, PLAN_SOURCE[s].label] as [string, string]) },
+          { k: "status", label: "Status", type: "select", options: (Object.keys(PLAN_STATUS) as PlanStatus[]).map((s) => [s, PLAN_STATUS[s].label] as [string, string]) },
+          { k: "keyword", label: "Target keyword" },
+          { k: "site", label: "Website", type: "select", options: [["synergy", "Synergy Labs"], ["bolder", "Bolder Apps"]] },
+          { k: "url", label: "Post or draft link (https://…)" },
+          { k: "notes", label: "Notes", type: "textarea" },
+        ]}
+      />
+      {item.externalId && <p className="mt-3 text-xs text-neutral-500">Synced from {PLAN_SOURCE[item.source ?? "internal"].label} (id {item.externalId}): the next sync may overwrite changes made here.</p>}
+      <div className="mt-4 flex flex-wrap gap-2">
+        <Btn disabled={busy || !String(v.title ?? "").trim() || !v.date} onClick={save}>{item._id ? "Save" : "Add to plan"}</Btn>
+        <Btn kind="ghost" onClick={onClose}>Cancel</Btn>
+        {item._id && <Btn kind="danger" onClick={async () => { if (confirm("Remove this post from the plan?")) { await api("delete", { _id: item._id }); onSaved(); onClose(); } }}>Delete</Btn>}
+      </div>
+    </Modal>
+  );
+}
+
+function BlogPlanTab({ data, site, reload, setToast }: { data: Data; site: Site; reload: () => void; setToast: (s: string) => void }) {
+  const bolder = useBolder();
+  const [month, setMonth] = useState(monthStart(TODAY));
+  const [sources, setSources] = useState<PlanEntry["source"][]>([]);
+  const [showPublished, setShowPublished] = useState(true);
+  const [weekends, setWeekends] = useState(false);
+  const [posts, setPosts] = useState<BlogPost[] | null>(null);
+  const [editing, setEditing] = useState<Partial<BlogPlan> | null>(null);
+  useEffect(() => void api<{ posts: BlogPost[] }>("blogs").then((d) => setPosts(d.posts.filter((p) => p.site === site))).catch(() => setPosts([])), [site]);
+
+  // Calendar rows: every week that touches the month, Monday first.
+  const first = mondayOf(month);
+  const lastDay = addDays(addMonths(month, 1), -1);
+  const weeks: string[] = [];
+  for (let w = first; w <= lastDay; w = addDays(w, 7)) weeks.push(w);
+  const rangeEnd = addDays(weeks[weeks.length - 1], 6);
+
+  const plans = data.blogPlans ?? [];
+  const planned: PlanEntry[] = plans.map((p) => ({ key: p._id, date: p.date, title: p.title, source: p.source, status: p.status, keyword: p.keyword, url: p.url, plan: p }));
+  const planUrls = new Set(plans.map((p) => p.url?.replace(/\/$/, "")).filter(Boolean));
+  const published: PlanEntry[] = showPublished
+    ? (posts ?? []).filter((p) => p.publishedAt && !planUrls.has(`${SITE_HOST[p.site]}${p.path}`.replace(/\/$/, ""))).map((p) => ({
+        key: p._id, date: p.publishedAt!.slice(0, 10), title: p.title, status: "published" as PlanStatus, url: `${SITE_HOST[p.site]}${p.path}`,
+        source: p.source === "team" ? "internal" : p.source === "adaptify" || p.source === "redrover" || p.source === "vineyard" ? p.source : "none",
+      }))
+    : [];
+  const all = [...planned, ...published].filter((e) => e.date >= first && e.date <= rangeEnd && (!sources.length || sources.includes(e.source)));
+  const byDay = new Map<string, PlanEntry[]>();
+  for (const e of all) byDay.set(e.date, [...(byDay.get(e.date) ?? []), e]);
+  const showWeekend = weekends || all.some((e) => toDate(e.date).getUTCDay() % 6 === 0);
+  const days = showWeekend ? 7 : 5;
+  const inMonth = all.filter((e) => e.date.slice(0, 7) === month.slice(0, 7));
+  const monthLabel = toDate(month).toLocaleDateString("en-US", { month: "long", year: "numeric", timeZone: "UTC" });
+  const toggleSource = (s: PlanEntry["source"]) => setSources(sources.includes(s) ? sources.filter((x) => x !== s) : [...sources, s]);
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {([["Planned this month", inMonth.filter((e) => e.status !== "published").length], ...PLAN_SOURCES.map((s) => [`${PLAN_SOURCE[s].label} this month`, inMonth.filter((e) => e.source === s).length])] as [string, number][]).map(([l, n]) => (
+          <div key={l} className="rounded-2xl border border-black/[0.07] bg-white px-4 py-3"><p className="text-xs font-medium text-neutral-500">{l}</p><p className={`mt-0.5 text-2xl ${bolder ? "font-extrabold tracking-tight" : "font-semibold"}`}>{n}</p></div>
+        ))}
+      </div>
+      <section className="rounded-2xl border border-black/[0.07] bg-white">
+        <div className="flex flex-wrap items-center gap-3 border-b border-neutral-100 px-5 py-4">
+          <div className="flex items-center gap-1">
+            <button className="rounded-lg p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900" onClick={() => setMonth(addMonths(month, -1))} aria-label="Previous month"><Ic n="chevron" className="h-4 w-4 rotate-90" /></button>
+            <button className="rounded-lg p-1.5 text-neutral-500 hover:bg-neutral-100 hover:text-neutral-900" onClick={() => setMonth(addMonths(month, 1))} aria-label="Next month"><Ic n="chevron" className="h-4 w-4 -rotate-90" /></button>
+            <p className="ml-1 min-w-[150px] text-lg font-semibold text-neutral-900">{monthLabel}</p>
+            {month !== monthStart(TODAY) && <button className="rounded-lg px-2.5 py-1 text-sm font-medium text-neutral-600 ring-1 ring-neutral-200 hover:bg-neutral-50" onClick={() => setMonth(monthStart(TODAY))}>Today</button>}
+          </div>
+          <div className="flex flex-wrap gap-1.5" role="group" aria-label="Source">
+            {(["adaptify", "redrover", "internal"] as const).map((s) => (
+              <button key={s} aria-pressed={sources.includes(s)} onClick={() => toggleSource(s)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition ${sources.includes(s) ? (bolder ? "bg-neutral-900 text-white" : "bg-neutral-900/[0.07] text-neutral-900 ring-1 ring-neutral-300") : "text-neutral-500 hover:text-neutral-800"}`}>
+                <span className="h-2 w-2 rounded-full" style={{ background: PLAN_SOURCE[s].dot }} />{PLAN_SOURCE[s].label}
+              </button>
+            ))}
+          </div>
+          <div className="ml-auto flex flex-wrap items-center gap-3 text-sm text-neutral-600">
+            <label className="flex items-center gap-1.5"><input type="checkbox" checked={showPublished} onChange={(e) => setShowPublished(e.target.checked)} />Published posts</label>
+            <label className="flex items-center gap-1.5"><input type="checkbox" checked={weekends} onChange={(e) => setWeekends(e.target.checked)} />Weekends</label>
+            <button className="inline-flex items-center gap-2 rounded-xl bg-primary-green px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-secondary-green" onClick={() => setEditing({ date: TODAY >= first && TODAY <= rangeEnd ? TODAY : month })}><Ic n="plus" />Plan post</button>
+          </div>
+        </div>
+        <div className="overflow-x-auto p-4">
+          <div className="grid min-w-[860px] gap-2.5" style={{ gridTemplateColumns: `repeat(${days}, minmax(0, 1fr))` }}>
+            {weeks.flatMap((w) => Array.from({ length: days }, (_, i) => {
+              const d = addDays(w, i);
+              const list = byDay.get(d) ?? [];
+              const out = d.slice(0, 7) !== month.slice(0, 7);
+              const past = d < TODAY;
+              return (
+                <div key={d} className={`group flex min-h-[150px] flex-col rounded-2xl border p-2 ${d === TODAY ? "border-primary-green/50 bg-primary-green/[0.03]" : "border-black/[0.06] bg-neutral-50/70"} ${out ? "opacity-50" : ""}`}>
+                  <div className="mb-1.5 flex items-center gap-1 px-1">
+                    <span className={`text-sm font-semibold ${d === TODAY ? "text-primary-green" : past ? "text-neutral-400" : "text-neutral-800"}`}>{shortDay(d)}</span>
+                    <span className="text-xs text-neutral-400">{WEEKDAY[i]}</span>
+                    <button onClick={() => setEditing({ date: d })} className="ml-auto rounded-md p-0.5 text-neutral-400 opacity-60 transition hover:bg-white hover:text-neutral-900 group-hover:opacity-100" aria-label={`Plan a post on ${shortDay(d)}`}><Ic n="plus" className="h-4 w-4" /></button>
+                  </div>
+                  <div className="flex flex-1 flex-col gap-1.5">
+                    {list.map((e) => <PlanCard key={e.key} e={e} onOpen={() => (e.plan ? setEditing(e.plan) : e.url && window.open(e.url, "_blank", "noreferrer"))} />)}
+                  </div>
+                </div>
+              );
+            }))}
+          </div>
+          <p className="mt-3 text-xs text-neutral-500">Use + on a day to plan a post. Published posts come from the blog tracker (its source tags; "team" shows as Internal) and open the live post. Adaptify and Red Rover will fill in by themselves once their sync is connected.</p>
+        </div>
+      </section>
+      {editing && <PlanEditor item={editing} site={site} onClose={() => setEditing(null)} onSaved={reload} setToast={setToast} />}
+    </div>
+  );
+}
+
 // ---- App -----------------------------------------------------------------------------------
 
 const TABS = ["Overview", "Tasks", "Plan", "Weekly", "Blogs", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
 type Tab = (typeof TABS)[number];
+/** The sidebar: tabs, and groups that fold open (Blogs = the plan calendar and the post tracker). */
+const NAV: (Tab | { group: string; icon: ReactNode; tabs: Tab[] })[] = ["Overview", "Tasks", { group: "Blogs", icon: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>, tabs: ["Plan", "Blogs"] }, "Weekly", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"];
+/** Names inside a group, and page titles that differ from the tab's name. */
+const TAB_LABEL: Partial<Record<Tab, string>> = { Plan: "Plan", Blogs: "All posts" };
+const TAB_TITLE: Partial<Record<Tab, string>> = { Plan: "Blog plan" };
 const TAB_ICON: Record<Tab, ReactNode> = {
   Overview: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /></>,
   Tasks: ICONS.kanban,
-  Plan: <path d="M4 6h16M4 12h10M4 18h13" />,
+  Plan: ICONS.calendar,
   Weekly: ICONS.calendar,
   Blogs: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>,
   Content: <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4ZM13.5 6.5l4 4" />,
@@ -3150,7 +3335,7 @@ const TAB_ICON: Record<Tab, ReactNode> = {
 const TAB_SUB: Record<Tab, (host: string) => string> = {
   Overview: (h) => `${h}: MQLs first, every task ties to a key result.`,
   Tasks: (h) => `Every ask for ${h} from Andrew, Shawn, Tulkin and Chris: lead-gen impact, ETA, who it's waiting on.`,
-  Plan: (h) => `Who does what for ${h}, week by week, through year-end. Tasks without a website show on both.`,
+  Plan: (h) => `Blog posts planned for ${h}: Adaptify, Red Rover and our own, day by day. Use + on a day to add one.`,
   Weekly: (h) => `The Q4 OKR sheet’s weekly numbers for ${h}, filled in automatically.`,
   Blogs: (h) => `Every post on ${h}: source, traffic since publish, and the 11-month refresh queue.`,
   Content: (h) => `Content calendar for ${h}: topics, drafts, review and scheduled publishing.`,
@@ -3186,6 +3371,7 @@ export default function OpsApp({ user }: { user: string }) {
   const theme = SITES[site];
   const [editing, setEditing] = useState<any>(null);
   const [toast, setToast] = useState("");
+  const [groupOpen, setGroupOpen] = useState(true);
 
   const load = useCallback(() => api<Data>("data").then(setData).catch((e) => setError(e.message)), []);
   useEffect(() => void load(), [load]);
@@ -3255,20 +3441,37 @@ export default function OpsApp({ user }: { user: string }) {
           </div>
         </div>
         <nav className="flex gap-1 overflow-x-auto px-2 pb-2 lg:flex-1 lg:flex-col lg:overflow-visible lg:px-3">
-          {TABS.map((t) => {
-            const badge =
-              t === "Tasks" ? view?.requests?.filter((r) => reqLate(r) || reqStuck(r)).length
-              : t === "Feedback" ? view?.feedback.filter((f) => f.status !== "done").length
-              : t === "Health" ? (site === "synergy" ? view?.health?.checks.filter((c) => !c.ok).length : 0)
-              : t === "Content" ? view?.content.filter((c) => c.status === "review").length
-              : t === "Blogs" && site === "synergy" ? data?.inbox?.newRefresh
-              : 0;
+          {NAV.map((item) => {
+            const navBtn = (t: Tab, child = false) => {
+              const badge =
+                t === "Tasks" ? view?.requests?.filter((r) => reqLate(r) || reqStuck(r)).length
+                : t === "Feedback" ? view?.feedback.filter((f) => f.status !== "done").length
+                : t === "Health" ? (site === "synergy" ? view?.health?.checks.filter((c) => !c.ok).length : 0)
+                : t === "Content" ? view?.content.filter((c) => c.status === "review").length
+                : t === "Blogs" && site === "synergy" ? data?.inbox?.newRefresh
+                : 0;
+              return (
+                <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined} className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition ${child ? "lg:py-1.5 lg:pl-10" : ""} ${tab === t ? (site === "bolder" ? "bg-white/[0.09] text-white" : "bg-white/[0.12] text-white") : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
+                  {!child && <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className="hidden h-[18px] w-[18px] shrink-0 lg:block" style={{ color: tab === t ? theme.accent : undefined }} aria-hidden="true">{TAB_ICON[t]}</svg>}
+                  {child && <span className="hidden h-1.5 w-1.5 shrink-0 rounded-full lg:block" style={{ background: tab === t ? theme.accent : "rgba(255,255,255,0.3)" }} aria-hidden />}
+                  {child ? TAB_LABEL[t] ?? t : t}
+                  {!!badge && <span className={`ml-auto rounded-full px-1.5 text-[10px] font-semibold ${t === "Health" || t === "Tasks" ? "bg-red-500" : "bg-orange-500"} text-white`}>{badge}</span>}
+                </button>
+              );
+            };
+            if (typeof item === "string") return navBtn(item);
+            const active = item.tabs.includes(tab);
+            const shut = !groupOpen && !active;
             return (
-              <button key={t} onClick={() => setTab(t)} aria-current={tab === t ? "page" : undefined} className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition ${tab === t ? (site === "bolder" ? "bg-white/[0.09] text-white" : "bg-white/[0.12] text-white") : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className="hidden h-[18px] w-[18px] shrink-0 lg:block" style={{ color: tab === t ? theme.accent : undefined }} aria-hidden="true">{TAB_ICON[t]}</svg>
-                {t}
-                {!!badge && <span className={`ml-auto rounded-full px-1.5 text-[10px] font-semibold ${t === "Health" || t === "Tasks" ? "bg-red-500" : "bg-orange-500"} text-white`}>{badge}</span>}
-              </button>
+              <Fragment key={item.group}>
+                {/* On wide screens the group folds; on phones its tabs sit in the row like any other. */}
+                <button onClick={() => setGroupOpen(shut)} aria-expanded={!shut} className={`hidden items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition lg:flex ${active ? "text-white" : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className="h-[18px] w-[18px] shrink-0" style={{ color: active ? theme.accent : undefined }} aria-hidden="true">{item.icon}</svg>
+                  {item.group}
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={`ml-auto h-4 w-4 text-white/50 transition ${shut ? "-rotate-90" : ""}`} aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
+                </button>
+                <div className={`contents lg:flex lg:flex-col lg:gap-0.5 ${shut ? "lg:hidden" : ""}`}>{item.tabs.map((t) => navBtn(t, true))}</div>
+              </Fragment>
             );
           })}
         </nav>
@@ -3284,7 +3487,7 @@ export default function OpsApp({ user }: { user: string }) {
       <main className="min-w-0 flex-1 px-4 pb-16 sm:px-6 lg:ml-56 lg:px-8">
       <header className="flex flex-wrap items-end justify-between gap-3 pb-5 pt-6">
         <div>
-          <h1 className={site === "bolder" ? "text-4xl" : "text-3xl"}>{tab}{site === "bolder" && <span style={{ color: theme.accent }}>.</span>}</h1>
+          <h1 className={site === "bolder" ? "text-4xl" : "text-3xl"}>{TAB_TITLE[tab] ?? tab}{site === "bolder" && <span style={{ color: theme.accent }}>.</span>}</h1>
           <p className="mt-1 text-sm text-neutral-500">{TAB_SUB[tab](theme.host)}</p>
         </div>
       </header>
@@ -3295,7 +3498,7 @@ export default function OpsApp({ user }: { user: string }) {
         <>
           {tab === "Overview" && <Overview key={site} data={view} open={open} sync={() => sync(1)} site={site} />}
           {tab === "Tasks" && <RequestsTab key={site} data={view} site={site} user={user} reload={load} setToast={setToast} />}
-          {tab === "Plan" && <Plan key={site} data={view} open={open} />}
+          {tab === "Plan" && <BlogPlanTab key={site} data={view} site={site} reload={load} setToast={setToast} />}
           {tab === "Weekly" && <WeeklyTab key={site} data={view} reload={load} site={site} />}
           {tab === "Blogs" && <BlogsTab key={site} data={view} site={site} setToast={setToast} />}
           {tab === "Content" && (

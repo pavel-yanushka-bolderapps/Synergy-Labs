@@ -28,6 +28,7 @@ import { loadBlogs, monthlyBySource, refreshDueDate, blogUrl, SOURCE_LABEL } fro
 import { opsClient, loadAll, loadSiteKpis, addDays, type InboxFile } from "../../../../lib/ops/store";
 import { loadSubmissions } from "../../../../lib/ops/submissions";
 import { buildScorecard, loadWeeklyNotes } from "../../../../lib/ops/scorecard";
+import { loadBlogPlans, upsertBlogPlan } from "../../../../lib/ops/blogplan";
 import { createRequest, fridaySummary, isLateRequest, isStuckWaiting, loadRequests, updateRequest, workingDaysSince } from "../../../../lib/ops/requests";
 
 export const prerender = false;
@@ -104,6 +105,11 @@ export const GET: APIRoute = async ({ params, request, url }) => {
       case "friday":
         return json(fridaySummary(await loadRequests()));
 
+      case "blog-plans": {
+        const list = (await loadBlogPlans()).filter((p) => (!q("site") || p.site === q("site")) && (!q("source") || p.source === q("source")) && (!q("from") || p.date >= q("from")));
+        return json({ count: list.length, plans: list });
+      }
+
       case "file": {
         const id = q("id");
         if (!id.startsWith("ops.inbox.")) return json({ error: "Bad id" }, 400);
@@ -134,6 +140,8 @@ export const POST: APIRoute = async ({ params, request }) => {
         return json(await setPulse(agent, body, true));
       case "submissions":
         return json(await importSubmissions(agent, body));
+      case "blog-plan":
+        return json(await upsertBlogPlan(agent, body));
       case "request":
         // Asks found in Slack keep a "slack" source (Slack tag on the board); anything else an agent files is "agent".
         const fromSlack = body.source === "slack" || /^https:\/\/[\w-]+\.slack\.com\//i.test(String(body.sourceUrl ?? ""));

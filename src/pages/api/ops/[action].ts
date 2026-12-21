@@ -51,12 +51,14 @@ import { blogPeriodTotals, blogPostLive, blogPostWeeks, loadBlogs, monthlyBySour
 import { agentCount, dropFile, setBlogSources, setFileStatus, setPulse, HttpError } from "../../../lib/ops/agent";
 import type { InboxFile } from "../../../lib/ops/store";
 import { createRequest, fridaySummary, loadRequests, requestFromPin, updateRequest } from "../../../lib/ops/requests";
+import { loadBlogPlans } from "../../../lib/ops/blogplan";
 
 export const prerender = false;
 
 /** Fields a person may set on each type; everything else is dropped. */
 // Requests change through request-update instead (it enforces the board's rules and keeps history).
 const EDITABLE: Record<Exclude<OpsType, "opsRun" | "opsKpi" | "opsSubmission" | "opsWeekly" | "opsBlog" | "opsInbox" | "opsRequest">, string[]> = {
+  opsBlogPlan: ["site", "date", "title", "source", "status", "keyword", "url", "notes"],
   opsKeyResult: ["title", "objective", "metric", "baseline", "target", "current", "unit", "dueDate", "owner", "order", "code", "stretch", "andrewKr", "kind", "cumulative", "targetDate", "site"],
   opsTask: ["title", "owner", "keyResult", "status", "startWeek", "endWeek", "recurring", "notes", "dueDate", "andrewKr", "site"],
   opsContent: ["title", "kind", "keyword", "brief", "week", "status", "keyResult", "targetPath", "publishAt", "notes", "site"],
@@ -68,7 +70,7 @@ export const GET: APIRoute = async ({ params, cookies, url }) => {
   if (!user) return json({ error: "Sign in" }, 401);
 
   if (params.action === "data") {
-    const [data, bolderKpis, forms, notes, blogs, newRefresh, requests] = await Promise.all([
+    const [data, bolderKpis, forms, notes, blogs, newRefresh, requests, blogPlans] = await Promise.all([
       loadAll(),
       loadSiteKpis("bolder"),
       loadSubmissions(),
@@ -76,6 +78,7 @@ export const GET: APIRoute = async ({ params, cookies, url }) => {
       loadBlogs().catch(() => []),
       opsClient().fetch<number>(`count(*[_type == "opsInbox" && _id in path("ops.**") && kind == "blog-refresh" && status == "new"])`),
       loadRequests().catch(() => []),
+      loadBlogPlans().catch(() => []),
     ]);
     const metrics: Record<string, { label: string; format?: string }> = { ...METRICS, ...DERIVED_METRICS };
     for (const e of ga4Events()) metrics[eventMetric(e)] = { label: `GA4 event: ${e}` };
@@ -95,6 +98,7 @@ export const GET: APIRoute = async ({ params, cookies, url }) => {
       digestTo: emailStatus().to,
       inbox: { newRefresh },
       requests,
+      blogPlans,
     });
   }
   if (params.action === "blogs") {
