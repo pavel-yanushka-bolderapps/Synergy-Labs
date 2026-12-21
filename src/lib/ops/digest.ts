@@ -85,7 +85,7 @@ export async function buildDigest() {
   const reqLine = (r: OpsRequest) => `R-${r.number} ${esc(r.title)} <span style="color:#6b7280">(${r.site === "both" ? "both sites" : r.site === "bolder" ? "Bolder" : "Synergy"})</span>`;
   const requestsHtml = requests.length
     ? [
-        H2(`Requests · ${openReq.length} open`),
+        H2(`Tasks · ${openReq.length} open`),
         lateReq.length ? `<p style="margin:8px 0 2px;color:#b91c1c"><b>Late (${lateReq.length})</b></p>` + list(lateReq.map((r) => `${reqLine(r)}, ETA was ${dateLabel(r.eta!)}`), "") : "",
         stuckReq.length ? `<p style="margin:8px 0 2px"><b>Waiting ${WAIT_DAYS}+ working days (${stuckReq.length})</b></p>` + list(stuckReq.map((r) => `<b>${esc(r.waitingOn)}</b>: ${reqLine(r)}, ${workingDaysSince(r.waitingSince!)} days`), "") : "",
         `<p style="margin:8px 0 2px"><b>Shipped last 7 days (${shippedReq.length})</b></p>` + list(shippedReq.map((r) => (r.liveUrl ? `✅ <a href="${esc(r.liveUrl)}">${reqLine(r)}</a>` : `✅ ${reqLine(r)}`)), "Nothing went live."),
