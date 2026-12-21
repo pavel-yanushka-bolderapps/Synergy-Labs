@@ -14,7 +14,7 @@ export async function sendTo(to: string[], subject: string, html: string) {
   if (error) throw new Error(`Resend: ${error.message}`);
 }
 
-/** The Ops email frame: label, title, body, and a button to the dashboard (optionally a tab, e.g. "#synergy/Requests"). */
+/** The Ops email frame: label, title, body, and a button to the dashboard (optionally a tab, e.g. "#synergy/Tasks"). */
 export const emailWrap = (title: string, body: string, hash = "") => `<!doctype html><html><body style="margin:0;background:#f6f7f6">
 <div style="max-width:640px;margin:0 auto;padding:24px;font:15px/1.5 Arial,sans-serif;color:#1b1b1b">
 <p style="margin:0;color:#007244;font-weight:600;font-size:12px;letter-spacing:.1em;text-transform:uppercase">Website Ops</p>

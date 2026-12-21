@@ -326,7 +326,7 @@ async function emailRequester(r: OpsRequest, by: string, e: RequestEvent) {
     r.status === "live" && r.liveUrl ? `<p style="margin:4px 0">Live: <a href="${esc(r.liveUrl)}">${esc(r.liveUrl)}</a></p>` : "",
     r.status === "staging" && r.stagingUrl ? `<p style="margin:4px 0">Staging: <a href="${esc(r.stagingUrl)}">${esc(r.stagingUrl)}</a></p>` : "",
   ].join("");
-  await sendTo([to], `R-${r.number} is ${String(e.to).toLowerCase()}: ${r.title}`, emailWrap(`R-${r.number} · ${esc(r.title)}`, lines, "#Requests"));
+  await sendTo([to], `R-${r.number} is ${String(e.to).toLowerCase()}: ${r.title}`, emailWrap(`R-${r.number} · ${esc(r.title)}`, lines, "#Tasks"));
 }
 
 // --- Friday sync ----------------------------------------------------------------------

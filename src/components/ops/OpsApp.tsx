@@ -1,9 +1,9 @@
 // The Ops dashboard UI (mounted by src/pages/ops/index.astro). Pick a website
 // (Synergy Labs or Bolder Apps) at the top of the sidebar; every tab -- Overview,
-// Requests, Plan, Weekly, Blogs, Content, Forms, Feedback, KPIs, Health, Bots -- then shows
+// Tasks (the request board), Plan, Weekly, Blogs, Content, Forms, Feedback, KPIs, Health, Bots -- then shows
 // that site's data (forSite() below), all from the single /api/ops/data payload,
 // writing through /api/ops/<action>.
-import { Fragment, useCallback, useEffect, useMemo, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type DragEvent as ReactDragEvent, type ReactNode } from "react";
 import { HBars, Legend, LineChart, Sparkline, StackedBars, compact, type Series } from "./charts";
 import { testReason } from "../../lib/ops/formtest";
 
@@ -2427,25 +2427,161 @@ const SiteDot = ({ site }: { site: ReqSite }) =>
   site === "both"
     ? <span className="inline-block h-2 w-2 shrink-0 rounded-full" style={{ background: `linear-gradient(90deg, ${SITES.synergy.secondary} 50%, ${SITES.bolder.primary} 50%)` }} />
     : <Dot color={site === "bolder" ? SITES.bolder.primary : SITES.synergy.secondary} />;
-const ImpactChip = ({ impact }: { impact: ReqImpact }) => <span className={`inline-flex items-center rounded-md px-1.5 py-0.5 text-[11px] font-medium ring-1 ring-inset ${REQ_IMPACT[impact].cls}`}>{REQ_IMPACT[impact].label}</span>;
+/** Board colours per status. Live uses the site's own green/orange. */
+const REQ_STATUS_META: Record<ReqStatus, { color: string; tint: string; text: string }> = {
+  intake: { color: "#ea580c", tint: "bg-orange-50", text: "text-orange-800" },
+  draft: { color: "#2563eb", tint: "bg-blue-50", text: "text-blue-800" },
+  staging: { color: "#7c3aed", tint: "bg-violet-50", text: "text-violet-800" },
+  live: { color: "var(--color-secondary-green)", tint: "bg-emerald-50", text: "text-emerald-800" },
+  pushback: { color: "#737373", tint: "bg-neutral-100", text: "text-neutral-700" },
+};
+const PERSON_COLOR: Record<ReqPerson, string> = { Pavel: "#4f46e5", Andrew: "#0f766e", Shawn: "#b45309", Tulkin: "#be185d", Chris: "#0369a1" };
 
-function RequestCard({ r, onOpen }: { r: OpsRequest; onOpen: () => void }) {
+/** Small stroke icons (24px grid), so the board needs no icon library. */
+const ICONS: Record<string, ReactNode> = {
+  kanban: <><rect x="3" y="4" width="7" height="15" rx="1.5" /><rect x="14" y="4" width="7" height="9" rx="1.5" /></>,
+  list: <><path d="M8 6h13M8 12h13M8 18h13" /><path d="M3.5 6h.01M3.5 12h.01M3.5 18h.01" /></>,
+  table: <><rect x="3" y="4" width="18" height="16" rx="2" /><path d="M3 10h18M3 15h18M9 10v10" /></>,
+  search: <><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>,
+  plus: <path d="M12 5v14M5 12h14" />,
+  calendar: <><rect x="3" y="5" width="18" height="16" rx="2" /><path d="M16 3v4M8 3v4M3 10h18" /></>,
+  comment: <path d="M21 12a8 8 0 0 1-11.6 7.1L4 20l1-4.6A8 8 0 1 1 21 12Z" />,
+  sort: <path d="M7 4v16M7 20l-3-3M7 20l3-3M17 20V4M17 4l-3 3M17 4l3 3" />,
+  filter: <path d="M3 5h18l-7 8.5V19l-4 2v-7.5L3 5Z" />,
+  dots: <><circle cx="5" cy="12" r="1" /><circle cx="12" cy="12" r="1" /><circle cx="19" cy="12" r="1" /></>,
+  flag: <path d="M5 21V4m0 0h11l-2 4 2 4H5" />,
+  grip: <><circle cx="9" cy="6" r=".8" /><circle cx="15" cy="6" r=".8" /><circle cx="9" cy="12" r=".8" /><circle cx="15" cy="12" r=".8" /><circle cx="9" cy="18" r=".8" /><circle cx="15" cy="18" r=".8" /></>,
+  chevron: <path d="m6 9 6 6 6-6" />,
+  clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
+  link: <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />,
+  sync: <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />,
+};
+const Ic = ({ n, className = "h-4 w-4" }: { n: keyof typeof ICONS; className?: string }) => (
+  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${className}`} aria-hidden="true">{ICONS[n]}</svg>
+);
+
+/** The round coloured flag that marks a status (column headers, list groups, pills). */
+const StatusIcon = ({ s, size = 20 }: { s: ReqStatus; size?: number }) => (
+  <span className="inline-flex shrink-0 items-center justify-center rounded-full text-white" style={{ background: REQ_STATUS_META[s].color, width: size, height: size }}>
+    <Ic n="flag" className="h-[60%] w-[60%]" />
+  </span>
+);
+const StatusPill = ({ s }: { s: ReqStatus }) => (
+  <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${REQ_STATUS_META[s].tint} ${REQ_STATUS_META[s].text}`}>
+    <span className="h-1.5 w-1.5 rounded-full" style={{ background: REQ_STATUS_META[s].color }} />{REQ_STATUS_LABEL[s]}
+  </span>
+);
+/** A soft pill with a leading dot, as on the cards. */
+const Tag = ({ cls, dot, children, title }: { cls: string; dot?: string | ReactNode; children: ReactNode; title?: string }) => (
+  <span title={title} className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-0.5 text-xs font-medium ${cls}`}>
+    {typeof dot === "string" ? <span className="h-1.5 w-1.5 rounded-full" style={{ background: dot }} /> : dot}{children}
+  </span>
+);
+const IMPACT_TAG: Record<ReqImpact, { cls: string; dot: string }> = {
+  high: { cls: "bg-red-50 text-red-700", dot: "#dc2626" },
+  medium: { cls: "bg-amber-50 text-amber-800", dot: "#d97706" },
+  pushback: { cls: "bg-neutral-100 text-neutral-600", dot: "#a3a3a3" },
+};
+const ImpactChip = ({ impact }: { impact: ReqImpact }) => <Tag cls={IMPACT_TAG[impact].cls} dot={IMPACT_TAG[impact].dot} title="Lead-gen impact">{REQ_IMPACT[impact].label}</Tag>;
+const SiteTag = ({ site }: { site: ReqSite }) => (
+  <Tag cls={site === "bolder" ? "bg-orange-50 text-orange-800" : site === "synergy" ? "bg-emerald-50 text-emerald-800" : "bg-neutral-100 text-neutral-700"} dot={<SiteDot site={site} />}>{REQ_SITE_LABEL[site]}</Tag>
+);
+
+function Avatar({ name, role, size = 26 }: { name: string; role?: string; size?: number }) {
+  return (
+    <span title={role ? `${role}: ${name}` : name} className="inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white" style={{ background: PERSON_COLOR[name as ReqPerson] ?? "#525252", width: size, height: size, fontSize: size * 0.4 }}>
+      {name[0]}
+    </span>
+  );
+}
+/** Owner, requester and whoever it waits on, once each. */
+function People({ r, size }: { r: OpsRequest; size?: number }) {
+  const seen = new Map<string, string[]>();
+  for (const [p, role] of [[r.owner, "Owner"], [r.requester, "Asked by"], [r.waitingOn, "Waiting on"]] as const) if (p) seen.set(p, [...(seen.get(p) ?? []), role]);
+  return <span className="flex -space-x-1">{[...seen].map(([p, roles]) => <Avatar key={p} name={p} role={roles.join(", ")} size={size} />)}</span>;
+}
+
+const reqDueText = (r: OpsRequest) =>
+  r.status === "live" ? `Live ${shortDay(r.liveAt?.slice(0, 10))}` : r.status === "pushback" ? "Pushed back" : r.eta ? `Due ${shortDay(r.eta)}` : r.wantedBy ? `Wanted ${shortDay(r.wantedBy)}` : "No ETA";
+
+/** A small menu that closes on an outside click or Escape. */
+function Popover({ button, children, align = "right", label }: { button: (open: boolean) => ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; label: string }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const down = (e: MouseEvent) => ref.current && !ref.current.contains(e.target as Node) && setOpen(false);
+    const key = (e: KeyboardEvent) => e.key === "Escape" && setOpen(false);
+    document.addEventListener("mousedown", down);
+    document.addEventListener("keydown", key);
+    return () => { document.removeEventListener("mousedown", down); document.removeEventListener("keydown", key); };
+  }, [open]);
+  return (
+    <div ref={ref} className="relative">
+      <div onClick={(e) => { e.stopPropagation(); setOpen(!open); }} aria-label={label} aria-expanded={open}>{button(open)}</div>
+      {open && <div onClick={(e) => e.stopPropagation()} className={`absolute top-full z-30 mt-1.5 min-w-[200px] rounded-xl border border-black/[0.08] bg-white p-1.5 shadow-lg ${align === "right" ? "right-0" : "left-0"}`}>{children(() => setOpen(false))}</div>}
+    </div>
+  );
+}
+const menuItem = "flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-sm text-neutral-700 hover:bg-neutral-100 disabled:opacity-40";
+
+/** "Move to…" menu: the keyboard and touch way to do what dragging does. */
+const MoveMenu = ({ r, onMove, onOpen }: { r: OpsRequest; onMove: (to: ReqStatus) => void; onOpen: () => void }) => (
+  <Popover label={`Actions for R-${r.number}`} button={() => <button className="-mr-1 rounded-md p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-700" aria-label={`Actions for R-${r.number}`}><Ic n="dots" className="h-5 w-5" /></button>}>
+    {(close) => (
+      <>
+        <button className={menuItem} onClick={() => { close(); onOpen(); }}>Open</button>
+        <p className="px-2.5 pb-1 pt-2 text-[11px] font-semibold uppercase tracking-wider text-neutral-400">Move to</p>
+        {REQ_COLS.map(([k, l]) => <button key={k} className={menuItem} disabled={k === r.status} onClick={() => { close(); onMove(k); }}><StatusIcon s={k} size={16} />{l}</button>)}
+      </>
+    )}
+  </Popover>
+);
+
+type DragProps = { dragging: boolean; onDragStart: () => void; onDragEnd: () => void };
+
+function RequestCard({ r, onOpen, onMove, drag }: { r: OpsRequest; onOpen: () => void; onMove: (to: ReqStatus) => void; drag: DragProps }) {
   const late = reqLate(r);
   const stuck = reqStuck(r);
+  const comments = r.comments?.length ?? 0;
   return (
-    <button onClick={onOpen} className="mb-2 block w-full rounded-lg border border-black/[0.08] bg-white p-3 text-left text-sm shadow-[0_1px_0_rgba(0,0,0,0.03)] transition hover:border-neutral-300">
-      <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-neutral-500">
-        <SiteDot site={r.site} /> {REQ_SITE_LABEL[r.site]} <ImpactChip impact={r.impact} />
-        {r.source === "pin" && <span title="From an on-site pin">◍ pin</span>}
+    <div
+      draggable
+      onDragStart={(e) => { e.dataTransfer.setData("text/plain", r._id); e.dataTransfer.effectAllowed = "move"; drag.onDragStart(); }}
+      onDragEnd={drag.onDragEnd}
+      onClick={onOpen}
+      onKeyDown={(e) => (e.key === "Enter" || e.key === " ") && e.target === e.currentTarget && (e.preventDefault(), onOpen())}
+      tabIndex={0}
+      role="button"
+      aria-label={`R-${r.number} ${r.title}`}
+      className={`group cursor-grab rounded-xl border bg-white text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-neutral-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-primary-green active:cursor-grabbing ${drag.dragging ? "rotate-1 opacity-40" : ""} ${late || stuck ? "border-red-200" : "border-black/[0.07]"}`}
+    >
+      <div className="p-4">
+        <div className="flex items-start justify-between gap-2">
+          <p className="font-semibold leading-snug text-neutral-900">{r.title}</p>
+          <MoveMenu r={r} onMove={onMove} onOpen={onOpen} />
+        </div>
+        {r.details?.trim() && <p className="mt-1 line-clamp-2 text-sm text-neutral-500">{r.details.trim()}</p>}
+        <div className="mt-3 flex flex-wrap gap-1.5">
+          <ImpactChip impact={r.impact} />
+          <SiteTag site={r.site} />
+          {r.source === "pin" && <Tag cls="bg-sky-50 text-sky-700" dot="#0284c7" title="From an on-site pin">Pin</Tag>}
+          {r.source === "slack" && <Tag cls="bg-fuchsia-50 text-fuchsia-700" dot="#a21caf">Slack</Tag>}
+        </div>
+        <div className="mt-3 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-sm text-neutral-600">
+          <span className={`inline-flex items-center gap-1.5 ${late ? "font-semibold text-red-700" : ""}`}><Ic n="calendar" />{late ? `Late · was ${shortDay(r.eta)}` : reqDueText(r)}</span>
+          {r.waitingOn && <span className={`inline-flex items-center gap-1 text-xs ${stuck ? "font-semibold text-red-700" : "text-neutral-500"}`}><Ic n="clock" className="h-3.5 w-3.5" />{r.waitingOn} · {reqWorkingDays(r.waitingSince ?? r.createdAt)}d</span>}
+        </div>
       </div>
-      <p className="mt-1.5 font-medium leading-snug text-neutral-900">R-{r.number} · {r.title}</p>
-      <div className="mt-2 flex flex-wrap justify-between gap-x-3 gap-y-1 text-xs text-neutral-500">
-        <span>{r.waitingOn ? <span className={stuck ? "font-semibold text-red-700" : "font-medium text-neutral-800"}>Waiting on {r.waitingOn} · {reqWorkingDays(r.waitingSince ?? r.createdAt)}d</span> : `From ${r.requester}`}</span>
-        <span>
-          {r.status === "live" ? `Live ${shortDay(r.liveAt?.slice(0, 10))}` : r.status === "pushback" ? "" : late ? <span className="font-semibold text-red-700">Late · ETA {shortDay(r.eta)}</span> : r.eta ? `ETA ${shortDay(r.eta)}` : r.wantedBy ? `Wanted ${shortDay(r.wantedBy)}` : "No ETA"}
+      <div className="flex items-center justify-between border-t border-neutral-100 px-4 py-2.5">
+        <People r={r} />
+        <span className="flex items-center gap-3 text-sm text-neutral-500">
+          <span className="text-xs text-neutral-400">R-{r.number}</span>
+          {(r.prUrl || r.stagingUrl || r.liveUrl) && <span title="Has links"><Ic n="link" /></span>}
+          {!!comments && <span className="inline-flex items-center gap-1"><Ic n="comment" />{comments}</span>}
         </span>
       </div>
-    </button>
+    </div>
   );
 }
 
@@ -2598,7 +2734,7 @@ function NewRequest({ site, user, onClose, onCreated }: { site: Site; user: stri
     try { onCreated(await api<OpsRequest>("request-create", v)); } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
   return (
-    <Modal title="New request" onClose={onClose}>
+    <Modal title="New task" onClose={onClose}>
       <Form
         value={v}
         onChange={setV}
@@ -2664,100 +2800,314 @@ function FridayModal({ onClose, onOpen }: { onClose: () => void; onOpen: (id: st
   );
 }
 
+/** What a status change still needs before the server accepts it (it enforces the same rules). */
+const moveNeeds = (r: OpsRequest, to: ReqStatus) => ({
+  eta: to !== "intake" && to !== "pushback" && !r.eta,
+  note: to === "pushback",
+  liveUrl: to === "live" && !r.liveUrl,
+});
+const guessLiveUrl = (r: OpsRequest) => r.liveUrl ?? (r.sourceUrl && !/feedback=/.test(r.sourceUrl) && !/slack\.com/.test(r.sourceUrl) ? r.sourceUrl : "");
+
+/** Asks for the ETA, reason or live URL a dropped card needs, then moves it. */
+function MoveDialog({ r, to, onClose, onDone }: { r: OpsRequest; to: ReqStatus; onClose: () => void; onDone: () => void }) {
+  const need = moveNeeds(r, to);
+  const [m, setM] = useState({ eta: r.eta ?? "", note: "", liveUrl: guessLiveUrl(r) });
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const ok = (!need.eta || !!m.eta) && (!need.note || !!m.note.trim()) && (!need.liveUrl || !!m.liveUrl.trim());
+  const submit = async () => {
+    setBusy(true); setErr("");
+    try {
+      await api("request-update", { _id: r._id, status: to, ...(need.eta ? { eta: m.eta } : {}), ...(m.note.trim() ? { note: m.note.trim(), ...(to === "pushback" ? { impactWhy: m.note.trim() } : {}) } : {}), ...(need.liveUrl ? { liveUrl: m.liveUrl.trim() } : {}) });
+      onDone();
+    } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={`Move R-${r.number} to ${REQ_STATUS_LABEL[to]}`} onClose={onClose}>
+      <div className="mb-4 flex items-center gap-2 text-sm text-neutral-600"><StatusPill s={r.status} /><span>→</span><StatusPill s={to} /><span className="truncate">{r.title}</span></div>
+      <div className="space-y-3">
+        {need.eta && <label className="block text-sm"><span className="mb-1 block text-neutral-600">ETA (needed to leave Intake)</span><input type="date" autoFocus className={reqInput} value={m.eta} onChange={(e) => setM({ ...m, eta: e.target.value })} /></label>}
+        {need.note && <label className="block text-sm"><span className="mb-1 block text-neutral-600">Why is it pushed back? (the requester sees this)</span><textarea rows={2} autoFocus className={reqInput} value={m.note} onChange={(e) => setM({ ...m, note: e.target.value })} placeholder="No lead path; About gets 1% of form starts" /></label>}
+        {need.liveUrl && <label className="block text-sm"><span className="mb-1 block text-neutral-600">Live URL</span><input autoFocus={!need.eta} className={reqInput} value={m.liveUrl} onChange={(e) => setM({ ...m, liveUrl: e.target.value })} placeholder="https://www.synergylabs.co/…" /></label>}
+      </div>
+      {err && <p className="mt-3 text-sm text-red-700">{err}</p>}
+      <div className="mt-5 flex gap-2"><Btn disabled={busy || !ok} onClick={submit}>Move</Btn><Btn kind="ghost" onClick={onClose}>Cancel</Btn></div>
+    </Modal>
+  );
+}
+
+type ReqView = "kanban" | "list" | "table";
+type ReqSort = "priority" | "eta" | "newest" | "oldest" | "waiting";
+const REQ_SORTS: [ReqSort, string][] = [["priority", "Priority (late, high impact, ETA)"], ["eta", "ETA, soonest first"], ["waiting", "Waiting longest"], ["newest", "Newest first"], ["oldest", "Oldest first"]];
+const byPriority = (a: OpsRequest, b: OpsRequest) =>
+  Number(reqLate(b)) - Number(reqLate(a)) || Number(reqStuck(b)) - Number(reqStuck(a)) || Number(b.impact === "high") - Number(a.impact === "high") || (a.eta ?? "9").localeCompare(b.eta ?? "9") || b.number - a.number;
+const REQ_SORTERS: Record<ReqSort, (a: OpsRequest, b: OpsRequest) => number> = {
+  priority: byPriority,
+  eta: (a, b) => (a.eta ?? "9").localeCompare(b.eta ?? "9") || byPriority(a, b),
+  waiting: (a, b) => (a.waitingOn ? a.waitingSince ?? a.createdAt : "9").localeCompare(b.waitingOn ? b.waitingSince ?? b.createdAt : "9") || byPriority(a, b),
+  newest: (a, b) => b.createdAt.localeCompare(a.createdAt),
+  oldest: (a, b) => a.createdAt.localeCompare(b.createdAt),
+};
+type TableCol = "number" | "title" | "status" | "impact" | "site" | "owner" | "waitingOn" | "eta" | "requester" | "age";
+const TABLE_COLS: [TableCol, string][] = [["number", "#"], ["title", "Task"], ["status", "Status"], ["impact", "Impact"], ["site", "Site"], ["owner", "Owner"], ["waitingOn", "Waiting on"], ["eta", "ETA"], ["requester", "Asked by"], ["age", "Age"]];
+const STATUS_RANK: Record<ReqStatus, number> = { intake: 0, draft: 1, staging: 2, pushback: 3, live: 4 };
+const IMPACT_RANK: Record<ReqImpact, number> = { high: 0, medium: 1, pushback: 2 };
+const tableValue = (r: OpsRequest, c: TableCol): string | number =>
+  c === "status" ? STATUS_RANK[r.status] : c === "impact" ? IMPACT_RANK[r.impact] : c === "age" ? -Date.parse(r.createdAt) : c === "eta" ? r.eta ?? "9" : c === "number" ? r.number : String(r[c] ?? "~");
+
 function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site: Site; user: string; reload: () => void; setToast: (s: string) => void }) {
-  const [impact, setImpact] = useState("");
-  const [waiting, setWaiting] = useState("");
-  const [requester, setRequester] = useState("");
+  const stored = <T extends string>(k: string, ok: readonly T[], def: T): T => { try { const v = localStorage.getItem(k) as T; return ok.includes(v) ? v : def; } catch { return def; } };
+  const [view, setView] = useState<ReqView>(() => { const v = stored("ops.requests.view", ["kanban", "list", "table", "board"] as const, "kanban"); return v === "board" ? "kanban" : v; });
+  const [sort, setSort] = useState<ReqSort>(() => stored("ops.requests.sort", REQ_SORTS.map(([k]) => k), "priority"));
+  const [status, setStatus] = useState<ReqStatus | "">("");
+  const [f, setF] = useState({ impact: "", site: "", owner: "", waiting: "", requester: "" });
   const [q, setQ] = useState("");
-  const [view, setView] = useState<"board" | "table">(() => { try { return localStorage.getItem("ops.requests.view") === "table" ? "table" : "board"; } catch { return "board"; } });
   const [openId, setOpenId] = useState<string | null>(null);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState<ReqStatus | null>(null);
   const [friday, setFriday] = useState(false);
   const [showOldLive, setShowOldLive] = useState(false);
-  useEffect(() => { try { localStorage.setItem("ops.requests.view", view); } catch {} }, [view]);
-  const all = data.requests ?? [];
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [overCol, setOverCol] = useState<ReqStatus | null>(null);
+  const [moving, setMoving] = useState<{ r: OpsRequest; to: ReqStatus } | null>(null);
+  const [moved, setMoved] = useState<Record<string, ReqStatus>>({});
+  const [collapsed, setCollapsed] = useState<Partial<Record<ReqStatus, boolean>>>({ pushback: true });
+  const [tableSort, setTableSort] = useState<{ c: TableCol; dir: 1 | -1 } | null>(null);
+  useEffect(() => { try { localStorage.setItem("ops.requests.view", view); localStorage.setItem("ops.requests.sort", sort); } catch {} }, [view, sort]);
+  // Fresh data from the server replaces the optimistic moves.
+  useEffect(() => setMoved({}), [data.requests]);
+
+  const all = (data.requests ?? []).map((r) => (moved[r._id] ? { ...r, status: moved[r._id] } : r));
   const twoWeeksAgo = new Date(Date.now() - 14 * DAY).toISOString();
-  const list = all.filter((r) =>
-    (!impact || r.impact === impact) && (!waiting || r.waitingOn === waiting) && (!requester || r.requester === requester) &&
-    (!q || `${r.number} ${r.title} ${r.details ?? ""}`.toLowerCase().includes(q.toLowerCase())) &&
-    (showOldLive || r.status !== "live" || (r.liveAt ?? r.createdAt) >= twoWeeksAgo)
+  const filtered = all.filter((r) =>
+    (!f.impact || r.impact === f.impact) && (!f.site || r.site === f.site) && (!f.owner || r.owner === f.owner) && (!f.waiting || r.waitingOn === f.waiting) && (!f.requester || r.requester === f.requester) &&
+    (!q || `r-${r.number} ${r.number} ${r.title} ${r.details ?? ""}`.toLowerCase().includes(q.toLowerCase())) &&
+    (showOldLive || status === "live" || r.status !== "live" || (r.liveAt ?? r.createdAt) >= twoWeeksAgo)
   );
+  const list = filtered.filter((r) => !status || r.status === status);
+  const inCol = (k: ReqStatus) => list.filter((r) => r.status === k).sort(k === "live" && sort === "priority" ? (a, b) => (b.liveAt ?? "").localeCompare(a.liveAt ?? "") : REQ_SORTERS[sort]);
+  const cols = REQ_COLS.filter(([k]) => !status || k === status);
   const opened = all.find((r) => r._id === openId);
   const late = all.filter(reqLate).length;
   const stuck = all.filter(reqStuck).length;
-  const sel = "rounded-lg border border-neutral-300 bg-white px-2 py-1.5 text-sm";
-  const sortRank: Record<ReqStatus, number> = { intake: 0, draft: 1, staging: 2, live: 4, pushback: 3 };
-  const tableRows = [...list].sort((a, b) => sortRank[a.status] - sortRank[b.status] || (a.eta ?? "9").localeCompare(b.eta ?? "9") || b.number - a.number);
+  const activeFilters = Object.values(f).filter(Boolean).length + Number(showOldLive);
+  const hasOldLive = all.some((r) => r.status === "live" && (r.liveAt ?? r.createdAt) < twoWeeksAgo);
+
+  /** Drag, menu and column "+" all land here. Moves that need nothing else happen at once. */
+  const move = async (r: OpsRequest, to: ReqStatus) => {
+    if (r.status === to) return;
+    const need = moveNeeds(r, to);
+    if (need.eta || need.note || need.liveUrl) return setMoving({ r, to });
+    setMoved((m) => ({ ...m, [r._id]: to }));
+    try {
+      await api("request-update", { _id: r._id, status: to });
+      setToast(`R-${r.number} → ${REQ_STATUS_LABEL[to]}`);
+      reload();
+    } catch (e: any) {
+      setMoved((m) => { const { [r._id]: _, ...rest } = m; return rest; });
+      setToast(e.message);
+    }
+  };
+  const dropOn = (k: ReqStatus) => ({
+    onDragOver: (e: ReactDragEvent) => { if (!dragId) return; e.preventDefault(); e.dataTransfer.dropEffect = "move"; if (overCol !== k) setOverCol(k); },
+    onDragLeave: (e: ReactDragEvent) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOverCol((c) => (c === k ? null : c)); },
+    onDrop: (e: ReactDragEvent) => {
+      e.preventDefault();
+      const r = all.find((x) => x._id === (e.dataTransfer.getData("text/plain") || dragId));
+      setOverCol(null); setDragId(null);
+      if (r) void move(r, k);
+    },
+  });
+  const drag = (r: OpsRequest): DragProps => ({ dragging: dragId === r._id, onDragStart: () => setDragId(r._id), onDragEnd: () => { setDragId(null); setOverCol(null); } });
+  const card = (r: OpsRequest) => <RequestCard key={r._id} r={r} onOpen={() => setOpenId(r._id)} onMove={(to) => void move(r, to)} drag={drag(r)} />;
+
+  const sel = "w-full rounded-lg border border-neutral-200 bg-white px-2.5 py-1.5 text-sm";
+  const toolBtn = (on: boolean) => `inline-flex items-center gap-2 rounded-xl border px-3.5 py-2 text-sm font-medium transition ${on ? "border-primary-green/40 bg-primary-green/[0.06] text-primary-green" : "border-neutral-200 bg-white text-neutral-700 hover:bg-neutral-50"}`;
+  const tableRows = [...list].sort(tableSort ? (a, b) => { const x = tableValue(a, tableSort.c), y = tableValue(b, tableSort.c); return (x < y ? -1 : x > y ? 1 : 0) * tableSort.dir || byPriority(a, b); } : (a, b) => STATUS_RANK[a.status] - STATUS_RANK[b.status] || REQ_SORTERS[sort](a, b));
 
   return (
     <div className="space-y-4">
-      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {[
-          ["Open", all.filter(reqOpen).length, ""],
-          ["High impact, open", all.filter((r) => reqOpen(r) && r.impact === "high").length, ""],
-          ["Late", late, late ? "text-red-700" : ""],
-          [`Waiting ${REQ_WAIT_DAYS}+ working days`, stuck, stuck ? "text-red-700" : ""],
-        ].map(([l, n, tone]) => (
-          <div key={l as string} className="rounded-xl border border-black/[0.07] bg-white p-4"><p className="text-xs font-medium text-neutral-500">{l}</p><p className={`mt-1 text-2xl font-semibold ${tone}`}>{n}</p></div>
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        {([
+          ["Open", all.filter(reqOpen).length, "", "intake"],
+          ["High impact, open", all.filter((r) => reqOpen(r) && r.impact === "high").length, "", "draft"],
+          ["Late", late, late ? "text-red-700" : "", "staging"],
+          [`Waiting ${REQ_WAIT_DAYS}+ working days`, stuck, stuck ? "text-red-700" : "", "pushback"],
+        ] as [string, number, string, ReqStatus][]).map(([l, n, tone]) => (
+          <div key={l} className="rounded-2xl border border-black/[0.07] bg-white px-4 py-3"><p className="text-xs font-medium text-neutral-500">{l}</p><p className={`mt-0.5 text-2xl font-semibold ${tone}`}>{n}</p></div>
         ))}
       </div>
-      <Card
-        title={`Requests · ${SITES[site].name} and both sites`}
-        sub="Every ask in one place. Pins left on the site land in Intake by themselves; Marky files from Slack through the agent API."
-        action={<div className="flex flex-wrap gap-2"><Btn kind="ghost" onClick={() => setFriday(true)}>Friday sync</Btn><Btn onClick={() => setAdding(true)}>New request</Btn></div>}
-      >
-        <div className="mb-4 flex flex-wrap items-center gap-2">
-          <input type="search" className={`${sel} min-w-[180px] flex-1`} placeholder="Search requests…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search requests" />
-          <select className={sel} value={impact} onChange={(e) => setImpact(e.target.value)} aria-label="Impact"><option value="">Any impact</option><option value="high">High</option><option value="medium">Medium</option><option value="pushback">Pushback</option></select>
-          <select className={sel} value={waiting} onChange={(e) => setWaiting(e.target.value)} aria-label="Waiting on"><option value="">Waiting on anyone</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select>
-          <select className={sel} value={requester} onChange={(e) => setRequester(e.target.value)} aria-label="Requester"><option value="">Any requester</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select>
-          <div role="radiogroup" aria-label="View" className="flex rounded-lg bg-neutral-100 p-0.5 text-sm">
-            {(["board", "table"] as const).map((k) => <button key={k} role="radio" aria-checked={view === k} onClick={() => setView(k)} className={`rounded-md px-3 py-1 capitalize ${view === k ? "bg-white shadow-sm" : "text-neutral-600"}`}>{k}</button>)}
+
+      <section className="rounded-2xl border border-black/[0.07] bg-white">
+        {/* Views and actions */}
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-neutral-100 px-5 pt-3">
+          <div role="tablist" aria-label="View" className="flex gap-1">
+            {([["kanban", "Kanban"], ["list", "List"], ["table", "Table"]] as const).map(([k, l]) => (
+              <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} className={`-mb-px inline-flex items-center gap-2 border-b-2 px-3 pb-3 pt-2 text-sm font-medium transition ${view === k ? "border-primary-green text-neutral-900" : "border-transparent text-neutral-500 hover:text-neutral-800"}`}>
+                <Ic n={k} className={`h-4 w-4 ${view === k ? "text-primary-green" : ""}`} />{l}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-2 pb-3">
+            <button className={toolBtn(false)} onClick={() => setFriday(true)}><Ic n="sync" />Friday sync</button>
+            <button className="inline-flex items-center gap-2 rounded-xl bg-primary-green px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-secondary-green" onClick={() => setAdding("intake")}><Ic n="plus" />Add task</button>
           </div>
         </div>
-        {!all.length && <Empty>No requests yet. Add one, or leave a pin on the site.</Empty>}
-        {!!all.length && view === "board" && (
-          <div className="grid gap-3 overflow-x-auto pb-2" style={{ gridTemplateColumns: "repeat(5, minmax(180px, 1fr))" }}>
-            {REQ_COLS.map(([k, l]) => {
-              const col = list.filter((r) => r.status === k).sort((a, b) => k === "live" ? (b.liveAt ?? "").localeCompare(a.liveAt ?? "") : Number(reqLate(b)) - Number(reqLate(a)) || (a.impact === "high" ? -1 : 0) - (b.impact === "high" ? -1 : 0) || (a.eta ?? "9").localeCompare(b.eta ?? "9"));
+
+        {/* Search, status pills, sort, filter */}
+        <div className="flex flex-wrap items-center gap-3 px-5 py-4">
+          <label className="relative min-w-[200px] flex-1 sm:max-w-xs">
+            <Ic n="search" className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-neutral-400" />
+            <input type="search" className="w-full rounded-xl border border-neutral-200 bg-white py-2 pl-9 pr-3 text-sm placeholder:text-neutral-400 focus:border-primary-green/50 focus:outline-none focus:ring-2 focus:ring-primary-green/10" placeholder="Search tasks…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search tasks" />
+          </label>
+          <span className="hidden h-6 w-px bg-neutral-200 sm:block" />
+          <div role="radiogroup" aria-label="Status" className="flex flex-wrap gap-1">
+            {([["", "All tasks"], ...REQ_COLS] as [ReqStatus | "", string][]).map(([k, l]) => {
+              const n = k ? filtered.filter((r) => r.status === k).length : filtered.length;
               return (
-                <div key={k} className="min-h-[160px] rounded-xl bg-neutral-100/70 p-2">
-                  <p className="mb-2 flex justify-between px-1 text-xs font-semibold text-neutral-600">{l}<span className="font-normal text-neutral-400">{col.length}</span></p>
-                  {col.map((r) => <RequestCard key={r._id} r={r} onOpen={() => setOpenId(r._id)} />)}
-                  {k === "live" && !showOldLive && all.some((r) => r.status === "live" && (r.liveAt ?? r.createdAt) < twoWeeksAgo) && (
-                    <button className="w-full px-1 text-left text-xs text-neutral-500 hover:text-neutral-800" onClick={() => setShowOldLive(true)}>Show older than 2 weeks</button>
-                  )}
-                </div>
+                <button key={k || "all"} role="radio" aria-checked={status === k} onClick={() => setStatus(k)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition ${status === k ? "bg-neutral-900/[0.06] text-neutral-900" : "text-neutral-500 hover:text-neutral-800"}`}>
+                  {l}<span className="text-xs font-normal text-neutral-400">{n}</span>
+                </button>
               );
             })}
           </div>
-        )}
-        {!!all.length && view === "table" && (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead><tr className="border-b border-neutral-200 text-left text-xs text-neutral-500">{["#", "Request", "Site", "Impact", "Status", "Waiting on", "ETA", "From", "Age"].map((h) => <th key={h} className="px-2 py-2 font-medium">{h}</th>)}</tr></thead>
-              <tbody>
-                {tableRows.map((r) => (
-                  <tr key={r._id} onClick={() => setOpenId(r._id)} className="cursor-pointer border-b border-neutral-100 hover:bg-neutral-50">
-                    <td className="px-2 py-2 text-neutral-500">R-{r.number}</td>
-                    <td className="px-2 py-2 font-medium">{r.title}</td>
-                    <td className="whitespace-nowrap px-2 py-2"><span className="inline-flex items-center gap-1.5"><SiteDot site={r.site} />{REQ_SITE_LABEL[r.site]}</span></td>
-                    <td className="px-2 py-2"><ImpactChip impact={r.impact} /></td>
-                    <td className="px-2 py-2">{REQ_STATUS_LABEL[r.status]}</td>
-                    <td className={`whitespace-nowrap px-2 py-2 ${reqStuck(r) ? "font-semibold text-red-700" : ""}`}>{r.waitingOn ? `${r.waitingOn} · ${reqWorkingDays(r.waitingSince ?? r.createdAt)}d` : ""}</td>
-                    <td className={`whitespace-nowrap px-2 py-2 ${reqLate(r) ? "font-semibold text-red-700" : ""}`}>{shortDay(r.eta)}</td>
-                    <td className="px-2 py-2">{r.requester}</td>
-                    <td className="whitespace-nowrap px-2 py-2 text-neutral-500">{Math.round((Date.now() - Date.parse(r.createdAt)) / DAY)}d</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+          <div className="ml-auto flex gap-2">
+            <Popover label="Sort by" button={() => <button className={toolBtn(sort !== "priority")}><Ic n="sort" />Sort by</button>}>
+              {(close) => REQ_SORTS.map(([k, l]) => <button key={k} className={`${menuItem} ${sort === k ? "font-semibold text-neutral-900" : ""}`} onClick={() => { setSort(k); setTableSort(null); close(); }}><span className="w-3">{sort === k ? "✓" : ""}</span>{l}</button>)}
+            </Popover>
+            <Popover label="Filter" button={() => <button className={toolBtn(activeFilters > 0)}><Ic n="filter" />Filter{activeFilters > 0 && <span className="rounded-full bg-primary-green px-1.5 text-[11px] text-white">{activeFilters}</span>}</button>}>
+              {() => (
+                <div className="w-64 space-y-2.5 p-1.5">
+                  {([
+                    ["impact", "Impact", [["high", "High"], ["medium", "Medium"], ["pushback", "Pushback"]]],
+                    ["site", "Site", [["synergy", "Synergy"], ["bolder", "Bolder"], ["both", "Both sites"]]],
+                    ["owner", "Owner", REQ_PEOPLE.map((p) => [p, p])],
+                    ["waiting", "Waiting on", REQ_PEOPLE.map((p) => [p, p])],
+                    ["requester", "Asked by", REQ_PEOPLE.map((p) => [p, p])],
+                  ] as [keyof typeof f, string, [string, string][]][]).map(([k, l, opts]) => (
+                    <label key={k} className="block text-xs font-medium text-neutral-500">{l}
+                      <select className={`${sel} mt-1`} value={f[k]} onChange={(e) => setF({ ...f, [k]: e.target.value })}><option value="">Any</option>{opts.map(([v, t]) => <option key={v} value={v}>{t}</option>)}</select>
+                    </label>
+                  ))}
+                  {hasOldLive && <label className="flex items-center gap-2 pt-1 text-sm text-neutral-700"><input type="checkbox" checked={showOldLive} onChange={(e) => setShowOldLive(e.target.checked)} />Show Live older than 2 weeks</label>}
+                  {activeFilters > 0 && <button className="text-sm font-medium text-primary-green hover:underline" onClick={() => { setF({ impact: "", site: "", owner: "", waiting: "", requester: "" }); setShowOldLive(false); }}>Clear filters</button>}
+                </div>
+              )}
+            </Popover>
           </div>
-        )}
-        <p className="mt-3 text-xs text-neutral-500">Leaving Intake needs an ETA · pushing back or moving an ETA later needs a reason · Live needs the live URL · “waiting on” turns red after {REQ_WAIT_DAYS} working days. Every change is kept in the request’s history.</p>
-      </Card>
+        </div>
+
+        <div className="px-5 pb-5">
+          {!all.length && <Empty>No tasks yet. Add one, or leave a pin on the site.</Empty>}
+          {!!all.length && !list.length && <Empty>Nothing matches. Clear the search or filters.</Empty>}
+
+          {!!list.length && view === "kanban" && (
+            <div className="-mx-1 flex gap-3 overflow-x-auto px-1 pb-2">
+              {cols.map(([k, l]) => {
+                const col = inCol(k);
+                const over = overCol === k && dragId && all.find((r) => r._id === dragId)?.status !== k;
+                return (
+                  <div key={k} {...dropOn(k)} className={`flex min-h-[220px] min-w-[236px] flex-1 flex-col rounded-2xl p-2 transition ${over ? "bg-primary-green/[0.07] ring-2 ring-primary-green/30" : "bg-neutral-50"}`}>
+                    <div className="mb-2 flex items-center gap-2.5 rounded-xl border border-black/[0.06] bg-white px-3.5 py-3 shadow-[0_1px_2px_rgba(0,0,0,0.03)]">
+                      <StatusIcon s={k} />
+                      <span className="font-semibold text-neutral-900">{l}</span>
+                      <span className="rounded-md bg-neutral-100 px-1.5 py-0.5 text-xs text-neutral-600">{col.length} {col.length === 1 ? "task" : "tasks"}</span>
+                      <button onClick={() => setAdding(k)} className="ml-auto rounded-md p-1 text-neutral-400 hover:bg-neutral-100 hover:text-neutral-800" aria-label={`Add a task to ${l}`}><Ic n="plus" /></button>
+                    </div>
+                    <div className="flex flex-1 flex-col gap-2.5">
+                      {col.map(card)}
+                      {over && <div className="h-16 rounded-xl border-2 border-dashed border-primary-green/30" />}
+                      {!col.length && !over && <p className="px-2 py-6 text-center text-xs text-neutral-400">Drop a card here</p>}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {!!list.length && view === "list" && (
+            <div className="space-y-3">
+              {cols.map(([k, l]) => {
+                const col = inCol(k);
+                const over = overCol === k && dragId && all.find((r) => r._id === dragId)?.status !== k;
+                const shut = collapsed[k] && !over;
+                return (
+                  <div key={k} {...dropOn(k)} className={`overflow-hidden rounded-2xl border transition ${over ? "border-primary-green/40 ring-2 ring-primary-green/20" : "border-black/[0.07]"}`}>
+                    <div className="flex items-center gap-2.5 bg-neutral-50 px-4 py-2.5">
+                      <button onClick={() => setCollapsed({ ...collapsed, [k]: !collapsed[k] })} className="flex items-center gap-2.5" aria-expanded={!shut}>
+                        <Ic n="chevron" className={`h-4 w-4 text-neutral-400 transition ${shut ? "-rotate-90" : ""}`} />
+                        <StatusIcon s={k} />
+                        <span className="font-semibold text-neutral-900">{l}</span>
+                        <span className="rounded-md bg-white px-1.5 py-0.5 text-xs text-neutral-600 ring-1 ring-neutral-200">{col.length}</span>
+                      </button>
+                      <button onClick={() => setAdding(k)} className="ml-auto rounded-md p-1 text-neutral-400 hover:bg-white hover:text-neutral-800" aria-label={`Add a task to ${l}`}><Ic n="plus" /></button>
+                    </div>
+                    {!shut && (
+                      <ul className="divide-y divide-neutral-100">
+                        {col.map((r) => {
+                          const d = drag(r);
+                          return (
+                            <li key={r._id} draggable onDragStart={(e) => { e.dataTransfer.setData("text/plain", r._id); d.onDragStart(); }} onDragEnd={d.onDragEnd} onClick={() => setOpenId(r._id)}
+                              className={`group grid cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 hover:bg-neutral-50 md:grid-cols-[16px_minmax(0,1fr)_auto_140px_90px_28px] ${d.dragging ? "opacity-40" : ""}`}>
+                              <span className="cursor-grab text-neutral-300 group-hover:text-neutral-500"><Ic n="grip" /></span>
+                              <div className="min-w-0">
+                                <p className="truncate font-medium text-neutral-900"><span className="mr-2 text-xs font-normal text-neutral-400">R-{r.number}</span>{r.title}</p>
+                                {r.details?.trim() && <p className="truncate text-sm text-neutral-500">{r.details.trim()}</p>}
+                              </div>
+                              <div className="hidden flex-wrap justify-end gap-1.5 md:flex"><ImpactChip impact={r.impact} /><SiteTag site={r.site} /></div>
+                              <span className={`hidden items-center gap-1.5 text-sm md:inline-flex ${reqLate(r) ? "font-semibold text-red-700" : "text-neutral-600"}`}><Ic n="calendar" />{reqLate(r) ? `Late · ${shortDay(r.eta)}` : reqDueText(r)}</span>
+                              <span className="hidden items-center gap-2 md:flex"><People r={r} size={24} />{!!r.comments?.length && <span className="inline-flex items-center gap-1 text-xs text-neutral-500"><Ic n="comment" className="h-3.5 w-3.5" />{r.comments.length}</span>}</span>
+                              <MoveMenu r={r} onMove={(to) => void move(r, to)} onOpen={() => setOpenId(r._id)} />
+                            </li>
+                          );
+                        })}
+                        {!col.length && <li className="px-4 py-4 text-sm text-neutral-400">{over ? "Drop to move here" : "Nothing here."}</li>}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {!!list.length && view === "table" && (
+            <div className="overflow-x-auto rounded-2xl border border-black/[0.07]">
+              <table className="w-full text-sm">
+                <thead className="bg-neutral-50">
+                  <tr className="text-left text-xs text-neutral-500">
+                    {TABLE_COLS.map(([c, h]) => (
+                      <th key={c} className="px-3 py-2.5 font-medium" aria-sort={tableSort?.c === c ? (tableSort.dir === 1 ? "ascending" : "descending") : undefined}>
+                        <button className="inline-flex items-center gap-1 hover:text-neutral-900" onClick={() => setTableSort(tableSort?.c === c ? (tableSort.dir === 1 ? { c, dir: -1 } : null) : { c, dir: 1 })}>
+                          {h}<span className="w-2 text-[10px]">{tableSort?.c === c ? (tableSort.dir === 1 ? "▲" : "▼") : ""}</span>
+                        </button>
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {tableRows.map((r) => (
+                    <tr key={r._id} onClick={() => setOpenId(r._id)} className="cursor-pointer hover:bg-neutral-50">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-neutral-400">R-{r.number}</td>
+                      <td className="min-w-[220px] px-3 py-2.5 font-medium text-neutral-900">{r.title}</td>
+                      <td className="px-3 py-2.5"><StatusPill s={r.status} /></td>
+                      <td className="px-3 py-2.5"><ImpactChip impact={r.impact} /></td>
+                      <td className="px-3 py-2.5"><SiteTag site={r.site} /></td>
+                      <td className="px-3 py-2.5"><span className="inline-flex items-center gap-2 whitespace-nowrap"><Avatar name={r.owner} size={22} />{r.owner}</span></td>
+                      <td className={`whitespace-nowrap px-3 py-2.5 ${reqStuck(r) ? "font-semibold text-red-700" : ""}`}>{r.waitingOn ? `${r.waitingOn} · ${reqWorkingDays(r.waitingSince ?? r.createdAt)}d` : <span className="text-neutral-300">—</span>}</td>
+                      <td className={`whitespace-nowrap px-3 py-2.5 ${reqLate(r) ? "font-semibold text-red-700" : ""}`}>{r.eta ? shortDay(r.eta) : <span className="text-neutral-300">—</span>}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5">{r.requester}</td>
+                      <td className="whitespace-nowrap px-3 py-2.5 text-neutral-500">{Math.round((Date.now() - Date.parse(r.createdAt)) / DAY)}d</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+          <p className="mt-4 text-xs text-neutral-500">Drag a card to change its status, or use its ··· menu. Leaving Intake needs an ETA · pushing back or moving an ETA later needs a reason · Live needs the live URL · “waiting on” turns red after {REQ_WAIT_DAYS} working days. Every change is kept in the task’s history.</p>
+        </div>
+      </section>
       {opened && <RequestPanel key={opened._id} item={opened} onClose={() => setOpenId(null)} onSaved={reload} setToast={setToast} />}
-      {adding && <NewRequest site={site} user={user} onClose={() => setAdding(false)} onCreated={(r) => { setAdding(false); reload(); setOpenId(r._id); setToast(`Added R-${r.number}`); }} />}
+      {adding && <NewRequest site={site} user={user} onClose={() => setAdding(null)} onCreated={(r) => { const to = adding; setAdding(null); reload(); setToast(`Added R-${r.number}`); if (to !== r.status) void move(r, to); else setOpenId(r._id); }} />}
+      {moving && <MoveDialog r={moving.r} to={moving.to} onClose={() => setMoving(null)} onDone={() => { setToast(`R-${moving.r.number} → ${REQ_STATUS_LABEL[moving.to]}`); setMoving(null); reload(); }} />}
       {friday && <FridayModal onClose={() => setFriday(false)} onOpen={(id) => { setFriday(false); setOpenId(id); }} />}
     </div>
   );
@@ -2765,12 +3115,12 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
 
 // ---- App -----------------------------------------------------------------------------------
 
-const TABS = ["Overview", "Requests", "Plan", "Weekly", "Blogs", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
+const TABS = ["Overview", "Tasks", "Plan", "Weekly", "Blogs", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
 type Tab = (typeof TABS)[number];
-const TAB_ICON: Record<Tab, string> = { Overview: "◎", Requests: "☰", Plan: "▤", Weekly: "▦", Blogs: "¶", Content: "✎", Forms: "✉", Feedback: "◍", KPIs: "↗", Health: "♥", Bots: "⚙" };
+const TAB_ICON: Record<Tab, string> = { Overview: "◎", Tasks: "☰", Plan: "▤", Weekly: "▦", Blogs: "¶", Content: "✎", Forms: "✉", Feedback: "◍", KPIs: "↗", Health: "♥", Bots: "⚙" };
 const TAB_SUB: Record<Tab, (host: string) => string> = {
   Overview: (h) => `${h}: MQLs first, every task ties to a key result.`,
-  Requests: (h) => `Every ask for ${h} from Andrew, Shawn, Tulkin and Chris: lead-gen impact, ETA, who it's waiting on.`,
+  Tasks: (h) => `Every ask for ${h} from Andrew, Shawn, Tulkin and Chris: lead-gen impact, ETA, who it's waiting on.`,
   Plan: (h) => `Who does what for ${h}, week by week, through year-end. Tasks without a website show on both.`,
   Weekly: (h) => `The Q4 OKR sheet’s weekly numbers for ${h}, filled in automatically.`,
   Blogs: (h) => `Every post on ${h}: source, traffic since publish, and the 11-month refresh queue.`,
@@ -2788,7 +3138,8 @@ function parseHash(): { site?: Site; tab?: Tab } {
   if (h === "Bolder Apps") return { site: "bolder", tab: "KPIs" };
   const [a, b] = h.includes("/") ? h.split("/") : [undefined, h];
   const site = a === "bolder" || a === "synergy" ? a : undefined;
-  const tab = (TABS as readonly string[]).includes(b ?? "") ? (b as Tab) : undefined;
+  const name = b === "Requests" ? "Tasks" : b; // the tab was called Requests until Dec 2026
+  const tab = (TABS as readonly string[]).includes(name ?? "") ? (name as Tab) : undefined;
   return { site, tab };
 }
 
@@ -2872,7 +3223,7 @@ export default function OpsApp({ user }: { user: string }) {
         <nav className="flex gap-1 overflow-x-auto px-2 pb-2 lg:flex-1 lg:flex-col lg:overflow-visible lg:px-3">
           {TABS.map((t) => {
             const badge =
-              t === "Requests" ? view?.requests?.filter((r) => reqLate(r) || reqStuck(r)).length
+              t === "Tasks" ? view?.requests?.filter((r) => reqLate(r) || reqStuck(r)).length
               : t === "Feedback" ? view?.feedback.filter((f) => f.status !== "done").length
               : t === "Health" ? (site === "synergy" ? view?.health?.checks.filter((c) => !c.ok).length : 0)
               : t === "Content" ? view?.content.filter((c) => c.status === "review").length
@@ -2882,7 +3233,7 @@ export default function OpsApp({ user }: { user: string }) {
               <button key={t} onClick={() => setTab(t)} className={`flex shrink-0 items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition ${tab === t ? "bg-white/[0.12] text-white" : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
                 <span className="hidden w-4 text-center text-white/60 lg:inline" aria-hidden>{TAB_ICON[t]}</span>
                 {t}
-                {!!badge && <span className={`ml-auto rounded-full px-1.5 text-[10px] font-semibold ${t === "Health" || t === "Requests" ? "bg-red-500" : "bg-orange-500"} text-white`}>{badge}</span>}
+                {!!badge && <span className={`ml-auto rounded-full px-1.5 text-[10px] font-semibold ${t === "Health" || t === "Tasks" ? "bg-red-500" : "bg-orange-500"} text-white`}>{badge}</span>}
               </button>
             );
           })}
@@ -2906,7 +3257,7 @@ export default function OpsApp({ user }: { user: string }) {
       {data && view && (
         <>
           {tab === "Overview" && <Overview key={site} data={view} open={open} sync={() => sync(1)} site={site} />}
-          {tab === "Requests" && <RequestsTab key={site} data={view} site={site} user={user} reload={load} setToast={setToast} />}
+          {tab === "Tasks" && <RequestsTab key={site} data={view} site={site} user={user} reload={load} setToast={setToast} />}
           {tab === "Plan" && <Plan key={site} data={view} open={open} />}
           {tab === "Weekly" && <WeeklyTab key={site} data={view} reload={load} site={site} />}
           {tab === "Blogs" && <BlogsTab key={site} data={view} site={site} setToast={setToast} />}
