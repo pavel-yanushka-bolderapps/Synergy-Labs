@@ -135,7 +135,9 @@ export const POST: APIRoute = async ({ params, request }) => {
       case "submissions":
         return json(await importSubmissions(agent, body));
       case "request":
-        return json(await createRequest(agent, body, { source: "agent", agent: true }));
+        // Asks found in Slack keep a "slack" source (Slack tag on the board); anything else an agent files is "agent".
+        const fromSlack = body.source === "slack" || /^https:\/\/[\w-]+\.slack\.com\//i.test(String(body.sourceUrl ?? ""));
+        return json(await createRequest(agent, body, { source: fromSlack ? "slack" : "agent", agent: true }));
       case "request-update":
         return json(await updateRequest(agent, body, { agent: true }));
     }
