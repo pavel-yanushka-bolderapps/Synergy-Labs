@@ -18,6 +18,7 @@
 //   GET  feedback?path=    on-site feedback pins for one page (the site overlay)
 //   POST feedback          create a pin (from public/ops-feedback.js)
 //   POST screenshot        upload a pin's screenshot (JPEG data URL) -> { url }
+//   POST image             upload a picture for a task (JPEG/PNG/WebP/GIF data URL) -> { url }
 //   POST weekly-save       { week, site?, abWinners, notes } the typed-in Weekly columns
 //   GET  bolder            the Bolder Apps tab: its weekly GA4 / Search Console snapshots
 //   GET  google-access     GA4 properties + Search Console sites the service account can read
@@ -300,6 +301,16 @@ export const POST: APIRoute = async ({ params, cookies, request, url }) => {
         // Every new pin is also a request on the board, linked back to the pin.
         await requestFromPin(user, doc);
         return json(created);
+      }
+
+      case "image": {
+        // A picture for a task (the dashboard shrinks big ones first; Vercel caps bodies at 4.5 MB).
+        const m = /^data:image\/(jpeg|png|webp|gif);base64,(.+)$/.exec(String(body.dataUrl ?? ""));
+        if (!m) return json({ error: "Expected a JPEG, PNG, WebP or GIF image" }, 400);
+        const buffer = Buffer.from(m[2], "base64");
+        if (buffer.length > 4_000_000) return json({ error: "Image too large (4 MB at most)" }, 413);
+        const asset = await c.assets.upload("image", buffer, { filename: `ops-task-${Date.now()}.${m[1] === "jpeg" ? "jpg" : m[1]}` });
+        return json({ url: asset.url });
       }
 
       case "screenshot": {

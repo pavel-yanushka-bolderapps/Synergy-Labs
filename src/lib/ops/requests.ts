@@ -56,6 +56,8 @@ export interface OpsRequest {
   requester: RequestPerson;
   source: RequestSource;
   sourceUrl?: string;
+  /** Pictures on the task: Sanity CDN URLs (uploads, or the pin's screenshot). */
+  images?: string[];
   pinId?: string;
   impact: LeadImpact;
   impactWhy?: string;
@@ -128,6 +130,10 @@ const siteOfHost = (host: string): RequestSite => (/bolderapps/i.test(host) ? "b
  * Creates a request in Intake. `by` is who filed it (a person or an agent);
  * `requester` is whose ask it is (defaults to `by` when that is a person).
  */
+/** Only images already uploaded to Sanity's CDN, at most 12, no repeats. */
+const cleanImages = (v: unknown): string[] =>
+  Array.isArray(v) ? [...new Set(v.filter((u): u is string => typeof u === "string" && u.startsWith("https://cdn.sanity.io/")))].slice(0, 12) : [];
+
 export async function createRequest(by: string, body: Record<string, unknown>, opts: { source?: RequestSource; agent?: boolean } = {}): Promise<OpsRequest> {
   const title = str(body.title, 300);
   if (!title) throw new HttpError(400, "title is required");
@@ -161,6 +167,7 @@ export async function createRequest(by: string, body: Record<string, unknown>, o
     ...(wantedBy ? { wantedBy } : {}),
     ...(sourceUrl ? { sourceUrl } : {}),
     ...(typeof body.pinId === "string" && body.pinId.startsWith("ops.feedback.") ? { pinId: body.pinId } : {}),
+    ...(cleanImages(body.images).length ? { images: cleanImages(body.images) } : {}),
   };
   doc.history = doc.history.map((e) => Object.fromEntries(Object.entries(e).filter(([, v]) => v !== undefined)) as RequestEvent);
   const created = await c.create(doc);
@@ -206,6 +213,10 @@ export async function updateRequest(by: string, body: Record<string, unknown>, o
   }
   const wantedBy = day(body.wantedBy, "wantedBy");
   if (wantedBy !== null && wantedBy !== (r.wantedBy ?? "")) put("wantedBy", wantedBy);
+  if ("images" in body) {
+    const images = cleanImages(body.images);
+    if (images.join("\n") !== (r.images ?? []).join("\n")) put("images", images.length ? images : "");
+  }
   if ("requester" in body && isIn(REQUEST_PEOPLE, body.requester) && body.requester !== r.requester) put("requester", body.requester);
 
   if ("site" in body && isIn(["synergy", "bolder", "both"] as const, body.site) && body.site !== r.site) {
@@ -377,7 +388,7 @@ export function fridaySummary(all: OpsRequest[], on = new Date()): FridaySummary
 }
 
 /** Creates the request for a new on-site pin. Best effort: the pin is saved either way. */
-export async function requestFromPin(by: string, pin: { _id: string; number: number; title: string; host: string; path: string }) {
+export async function requestFromPin(by: string, pin: { _id: string; number: number; title: string; host: string; path: string; screenshot?: string }) {
   try {
     const first = pin.title.split(/\r?\n/)[0].trim();
     return await createRequest(by, {
@@ -387,6 +398,8 @@ export async function requestFromPin(by: string, pin: { _id: string; number: num
       requester: by,
       sourceUrl: `https://${pin.host}${pin.path}?feedback=${pin.number}`,
       pinId: pin._id,
+      // The pin's screenshot becomes the task's first image.
+      ...(pin.screenshot ? { images: [pin.screenshot] } : {}),
     }, { source: "pin" });
   } catch (err) {
     console.error("[ops] request from pin", err);
