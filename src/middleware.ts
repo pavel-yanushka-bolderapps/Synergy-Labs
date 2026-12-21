@@ -9,7 +9,8 @@
 // is cached under /es/blog/foo exactly like any other page, and refreshed by
 // the same /api/revalidate webhook (src/lib/revalidate.ts adds the
 // translated paths).
-import { defineMiddleware } from "astro:middleware";
+import { defineMiddleware, sequence } from "astro:middleware";
+import { originCheck } from "./lib/originCheck";
 import { waitUntil } from "@vercel/functions";
 import { isTranslatablePath, LIVE_LANGUAGE_CODES, localizedPath, MAX_UNTRANSLATED, splitLangPath } from "./lib/i18n/languages";
 import { translatePage } from "./lib/i18n/translatePage";
@@ -28,7 +29,7 @@ function selfOrigin(context: { request: Request; url: URL }): string {
   return `${proto}://${host}`;
 }
 
-export const onRequest = defineMiddleware(async (context, next) => {
+const translate = defineMiddleware(async (context, next) => {
   const { lang, path } = splitLangPath(context.url.pathname);
   if (!lang) return next();
 
@@ -94,3 +95,6 @@ export const onRequest = defineMiddleware(async (context, next) => {
     headers: { "content-type": "text/html; charset=utf-8" },
   });
 });
+
+// The cross-site form check first (see src/lib/originCheck.ts), then translation.
+export const onRequest = sequence(originCheck, translate);

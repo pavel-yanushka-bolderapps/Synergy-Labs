@@ -20,7 +20,9 @@ import { completedWeeks, syncWeek } from "../../../lib/ops/kpi";
 import { draftDue, publishDue, suggestTopics } from "../../../lib/ops/content";
 import { runAndSaveHealth } from "../../../lib/ops/health";
 import { runBlogSync } from "../../../lib/ops/blogs";
-import { emailStatus, sendDigest, sendHealthAlert } from "../../../lib/ops/digest";
+import { buildDigest, emailStatus, sendDigest, sendHealthAlert } from "../../../lib/ops/digest";
+import { notifyDigest, notifyHealth } from "../../../lib/ops/slack";
+import { fridaySummary, loadRequests } from "../../../lib/ops/requests";
 import { loadAll, mondayOf, addDays } from "../../../lib/ops/store";
 
 export const prerender = false;
@@ -71,7 +73,8 @@ export const GET: APIRoute = async ({ params, request, url }) => {
       case "health": {
         const { failing, newlyBroken } = await runAndSaveHealth("Bot");
         const alerted = await sendHealthAlert(newlyBroken).catch((e) => (console.error("[ops] alert", e), false));
-        return json({ ok: true, failing: failing.length, alerted });
+        const slacked = await notifyHealth(newlyBroken);
+        return json({ ok: true, failing: failing.length, alerted, slacked });
       }
       case "ideas": {
         if (!process.env.ANTHROPIC_API_KEY) return json({ ok: true, skipped: "ANTHROPIC_API_KEY not set" });
@@ -87,10 +90,21 @@ export const GET: APIRoute = async ({ params, request, url }) => {
         return json({ ok: true, list, traffic });
       }
       case "digest": {
-        if (!emailStatus().configured) return json({ ok: true, skipped: "email not configured" });
+        // Slack gets the subject line and the open-task summary, email or not.
+        const slack = async (subject?: string) => {
+          if (!process.env.SLACK_OPS_CHANNEL) return false;
+          const s = subject ?? (await buildDigest().then((d) => d.subject).catch(() => "Website Ops · weekly digest"));
+          const tasks = await loadRequests().then((all) => fridaySummary(all).text).catch(() => "");
+          return notifyDigest(s, tasks);
+        };
+        if (!emailStatus().configured) {
+          const slacked = await slack();
+          return json({ ok: true, skipped: "email not configured", slacked });
+        }
         const subject = await sendDigest();
         await logRun({ job: "digest", startedAt, ok: true, by: "Bot", summary: `Sent weekly digest to ${emailStatus().to}`, details: subject });
-        return json({ ok: true, subject });
+        const slacked = await slack(subject);
+        return json({ ok: true, subject, slacked });
       }
     }
   } catch (err) {

@@ -12,7 +12,9 @@
 // run scripts/import-form-submissions.mjs <file> --site bolder.
 import type { APIRoute } from "astro";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { waitUntil } from "@vercel/functions";
 import { opsClient } from "../../../lib/ops/store";
+import { notifyIfReal, type Submission } from "../../../lib/ops/submissions";
 
 export const prerender = false;
 
@@ -82,8 +84,12 @@ export const POST: APIRoute = async ({ request, url }) => {
   const clean = Object.fromEntries(Object.entries(doc).filter(([, v]) => v !== undefined && !(Array.isArray(v) && !v.length)));
 
   try {
-    // Webflow retries failed deliveries; the id makes a retry a no-op.
-    await opsClient().createIfNotExists(clean as { _id: string; _type: string });
+    // Webflow retries failed deliveries; the id makes a retry a no-op, and
+    // only the first delivery is posted to Slack.
+    const c = opsClient();
+    const seen = await c.getDocument(clean._id as string);
+    await c.createIfNotExists(clean as { _id: string; _type: string });
+    if (!seen) waitUntil(notifyIfReal(clean as unknown as Submission));
   } catch (err) {
     console.error("[forms] webflow webhook store failed:", err);
     return reply({ error: "Could not store" }, 500);
