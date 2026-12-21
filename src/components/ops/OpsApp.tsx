@@ -2469,7 +2469,7 @@ interface OpsRequest {
   _id: string; _type: "opsRequest"; number: number; title: string; details?: string; site: ReqSite; requester: ReqPerson; source: "form" | "pin" | "agent" | "slack";
   sourceUrl?: string; pinId?: string; impact: ReqImpact; impactWhy?: string; status: ReqStatus; owner: ReqPerson; waitingOn?: ReqPerson; waitingSince?: string;
   wantedBy?: string; eta?: string; stagingUrl?: string; liveUrl?: string; prUrl?: string; createdAt: string; createdBy: string; liveAt?: string; pushedBackAt?: string;
-  history?: ReqEvent[]; comments?: Comment[];
+  history?: ReqEvent[]; comments?: Comment[]; images?: string[];
 }
 const REQ_COLS: [ReqStatus, string][] = [["intake", "Intake"], ["draft", "Draft"], ["staging", "Staging"], ["live", "Live"], ["pushback", "Pushback"]];
 const REQ_STATUS_LABEL = Object.fromEntries(REQ_COLS) as Record<ReqStatus, string>;
@@ -2524,6 +2524,7 @@ const ICONS: Record<string, ReactNode> = {
   clock: <><circle cx="12" cy="12" r="9" /><path d="M12 7v5l3 2" /></>,
   link: <path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1" />,
   sync: <path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4" />,
+  image: <><rect x="3" y="4" width="18" height="16" rx="2" /><circle cx="9" cy="10" r="2" /><path d="m21 16-5-5-9 9" /></>,
 };
 const Ic = ({ n, className = "h-4 w-4" }: { n: keyof typeof ICONS; className?: string }) => (
   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className={`shrink-0 ${className}`} aria-hidden="true">{ICONS[n]}</svg>
@@ -2642,6 +2643,7 @@ function RequestCard({ r, onOpen, onMove, drag }: { r: OpsRequest; onOpen: () =>
       aria-label={`R-${r.number} ${r.title}`}
       className={`group cursor-grab rounded-xl border bg-white text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-neutral-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-primary-green active:cursor-grabbing ${drag.dragging ? "rotate-1 opacity-40" : ""} ${late || stuck ? "border-red-200" : "border-black/[0.07]"}`}
     >
+      {!!r.images?.length && <img src={`${r.images[0]}?w=600&h=300&fit=crop`} alt="" loading="lazy" draggable={false} className="h-32 w-full rounded-t-xl object-cover" />}
       <div className="p-4">
         <div className="flex items-start justify-between gap-2">
           <p className="font-semibold leading-snug text-neutral-900">{r.title}</p>
@@ -2663,10 +2665,65 @@ function RequestCard({ r, onOpen, onMove, drag }: { r: OpsRequest; onOpen: () =>
         <People r={r} />
         <span className="flex items-center gap-3 text-sm text-neutral-500">
           <span className="text-xs text-neutral-400">R-{r.number}</span>
+          {(r.images?.length ?? 0) > 1 && <span className="inline-flex items-center gap-1" title="Images"><Ic n="image" />{r.images!.length}</span>}
           {(r.prUrl || r.stagingUrl || r.liveUrl) && <span title="Has links"><Ic n="link" /></span>}
           {!!comments && <span className="inline-flex items-center gap-1"><Ic n="comment" />{comments}</span>}
         </span>
       </div>
+    </div>
+  );
+}
+
+/** Shrinks big pictures in the browser (longest side 2000px, JPEG) so uploads stay under Vercel's body limit. */
+async function imageDataUrl(file: File): Promise<string> {
+  const read = () => new Promise<string>((ok, bad) => { const r = new FileReader(); r.onload = () => ok(String(r.result)); r.onerror = bad; r.readAsDataURL(file); });
+  if (/^image\/(png|jpeg|webp|gif)$/.test(file.type) && file.size < 2_500_000) return read();
+  const bmp = await createImageBitmap(file);
+  const scale = Math.min(1, 2000 / Math.max(bmp.width, bmp.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.round(bmp.width * scale); canvas.height = Math.round(bmp.height * scale);
+  canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
+
+/** Pictures on a task: pick files, paste or drop them; click one to open it full size. */
+function ImagesField({ images, onChange, disabled }: { images: string[]; onChange: (next: string[]) => Promise<unknown> | void; disabled?: boolean }) {
+  const [uploading, setUploading] = useState(0);
+  const [err, setErr] = useState("");
+  const [over, setOver] = useState(false);
+  const add = async (files: FileList | File[] | null) => {
+    const list = [...(files ?? [])].filter((f) => f.type.startsWith("image/"));
+    if (!list.length) return;
+    setErr(""); setUploading(list.length);
+    try {
+      const urls: string[] = [];
+      for (const f of list) urls.push((await api<{ url: string }>("image", { dataUrl: await imageDataUrl(f) })).url);
+      await onChange([...images, ...urls].slice(0, 12));
+    } catch (e: any) { setErr(e.message); } finally { setUploading(0); }
+  };
+  return (
+    <div
+      onPaste={(e) => { const f = [...e.clipboardData.files]; if (f.length) { e.preventDefault(); void add(f); } }}
+      onDragOver={(e) => { if ([...e.dataTransfer.types].includes("Files")) { e.preventDefault(); setOver(true); } }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => { e.preventDefault(); setOver(false); void add(e.dataTransfer.files); }}
+      className={`rounded-xl border-2 border-dashed p-3 transition ${over ? "border-primary-green/50 bg-primary-green/[0.04]" : "border-neutral-200"}`}
+    >
+      <div className="flex flex-wrap gap-2">
+        {images.map((u) => (
+          <div key={u} className="group relative">
+            <a href={u} target="_blank" rel="noreferrer"><img src={`${u}?w=240&h=160&fit=crop`} alt="" className="h-20 w-[120px] rounded-lg object-cover ring-1 ring-neutral-200" /></a>
+            {!disabled && <button onClick={() => void onChange(images.filter((x) => x !== u))} className="absolute -right-1.5 -top-1.5 hidden h-6 w-6 items-center justify-center rounded-full bg-neutral-900 text-sm text-white shadow group-hover:flex" aria-label="Remove image">×</button>}
+          </div>
+        ))}
+        {uploading > 0 && Array.from({ length: uploading }, (_, i) => <div key={i} className="h-20 w-[120px] animate-pulse rounded-lg bg-neutral-100" />)}
+        <label className={`flex h-20 w-[120px] cursor-pointer flex-col items-center justify-center gap-1 rounded-lg bg-neutral-50 text-xs text-neutral-500 ring-1 ring-neutral-200 hover:bg-neutral-100 ${disabled || images.length >= 12 ? "pointer-events-none opacity-50" : ""}`}>
+          <Ic n="plus" className="h-4 w-4" />Add images
+          <input type="file" accept="image/*" multiple className="hidden" onChange={(e) => { void add(e.target.files); e.target.value = ""; }} />
+        </label>
+      </div>
+      <p className="mt-2 text-xs text-neutral-400">Pick, paste (⌘V) or drop images here. Pins bring their screenshot automatically.</p>
+      {err && <p className="mt-1 text-xs text-red-700">{err}</p>}
     </div>
   );
 }
@@ -2743,6 +2800,7 @@ function RequestPanel({ item, onClose, onSaved, setToast }: { item: OpsRequest; 
           <div className="mt-4">
             {field("Details", <textarea rows={5} className={reqInput} defaultValue={r.details ?? ""} onBlur={(e) => e.target.value !== (r.details ?? "") && save({ details: e.target.value })} />)}
           </div>
+          <div className="mt-3 text-sm"><span className="mb-1 block text-neutral-600">Images</span><ImagesField images={r.images ?? []} disabled={busy} onChange={(images) => save({ images })} /></div>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             {urlField("sourceUrl", "Page or Slack link")}
             {urlField("stagingUrl", "Staging URL")}
@@ -2834,6 +2892,7 @@ function NewRequest({ site, user, onClose, onCreated }: { site: Site; user: stri
           { k: "details", label: "Details", type: "textarea" },
         ]}
       />
+      <div className="mt-3 text-sm"><span className="mb-1 block text-neutral-600">Images</span><ImagesField images={v.images ?? []} onChange={(images) => setV((cur) => ({ ...cur, images }))} /></div>
       {err && <p className="mt-3 text-sm text-red-700">{err}</p>}
       <div className="mt-4 flex gap-2"><Btn disabled={busy || !String(v.title ?? "").trim()} onClick={submit}>Add to Intake</Btn><Btn kind="ghost" onClick={onClose}>Cancel</Btn></div>
     </Modal>
