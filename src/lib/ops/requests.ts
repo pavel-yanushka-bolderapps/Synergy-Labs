@@ -20,6 +20,7 @@ import { randomUUID } from "node:crypto";
 import { opsClient, logRun, newId, mondayOf, addDays, type Comment } from "./store";
 import { HttpError } from "./agent";
 import { sendTo, emailWrap } from "./mail";
+import { notifyRequestStatus } from "./slack";
 
 export const REQUEST_STATUSES = ["intake", "draft", "staging", "live", "pushback"] as const;
 export type RequestStatus = (typeof REQUEST_STATUSES)[number];
@@ -309,6 +310,8 @@ export async function updateRequest(by: string, body: Record<string, unknown>, o
   if (statusEvent) {
     await logRun({ job: "requests", ok: true, by, agent: opts.agent, summary: `${by} moved R-${r.number} to ${statusEvent.to}: ${r.title}`, details: note || undefined });
     await emailRequester(updated, by, statusEvent).catch((e) => console.error("[ops] request email", e));
+    // Staging / Live / Pushback go to the Ops Slack channel (no-op without Slack).
+    await notifyRequestStatus(updated, by, statusEvent);
   }
   return updated;
 }

@@ -72,12 +72,19 @@ export default defineConfig({
       exclude: [
         '/api/contact', '/api/lead', '/api/builder', '/api/revalidate', '/api/forms/webflow',
         '/ops', '/api/ops/[action]', '/api/ops/agent/[action]', '/api/cron/[job]',
+        '/api/slack/[kind]',
       ],
     },
   }),
   // See src/lib/redirects.mjs. The Vercel adapter turns these into real
   // route-table entries, not meta-refresh pages.
   redirects,
+  // Astro's built-in check refuses every cross-site form-encoded POST, and
+  // Slack posts slash commands and button clicks form-encoded from its own
+  // servers. The same check runs in src/middleware.ts (src/lib/originCheck.ts)
+  // for every route except /api/slack/*, which verifies Slack's signature
+  // instead.
+  security: { checkOrigin: false },
   integrations: [
     sanity({
       // Falls back to the real project rather than a placeholder. The ID is

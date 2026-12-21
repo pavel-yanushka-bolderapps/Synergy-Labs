@@ -13,6 +13,8 @@
 import { waitUntil } from "@vercel/functions";
 import { randomUUID } from "node:crypto";
 import { opsClient } from "./store";
+import { testReason } from "./formtest";
+import { notifySubmission } from "./slack";
 
 export type FormKind = "contact" | "lead" | "builder" | "webflow" | "import";
 /** Which website the submission came from. Missing on old records = "synergy". */
@@ -99,9 +101,25 @@ export function recordSubmission(input: Input, request: Request) {
       // The notification email still carries the lead.
       console.error("[forms] could not store submission:", err);
     }
+    await notifyIfReal(doc as unknown as Submission);
   })();
   waitUntil(write);
   return write;
+}
+
+/**
+ * Posts a new submission to the Ops Slack channel unless it looks like a test
+ * (same rules as the Forms tab). Never throws; a no-op without Slack.
+ */
+export async function notifyIfReal(s: Submission) {
+  try {
+    if (!process.env.SLACK_OPS_CHANNEL && !import.meta.env.SLACK_OPS_CHANNEL) return;
+    const settings = await opsClient().getDocument<{ testRules?: string[] }>(SETTINGS_ID).catch(() => null);
+    if (testReason(s, settings?.testRules ?? DEFAULT_TEST_RULES)) return;
+    await notifySubmission(s);
+  } catch (err) {
+    console.error("[forms] slack notification failed:", err);
+  }
 }
 
 export async function loadSubmissions() {
