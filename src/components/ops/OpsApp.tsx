@@ -944,47 +944,111 @@ function FeedbackPanel({ item, onClose, onSaved }: { item: Feedback; onClose: ()
   );
 }
 
-function FeedbackTab({ data, reload }: { data: Data; reload: () => void }) {
+/** Opens a page of the live site in "place a pin" mode (ops-feedback.js reads ?feedback=add). */
+function AddPin({ site }: { site: Site }) {
+  const [path, setPath] = useState("/");
+  const live = site === "synergy";
+  const open = (close: () => void) => {
+    const p = path.trim() || "/";
+    const url = /^https?:\/\//i.test(p) ? new URL(p) : new URL(p.startsWith("/") ? p : `/${p}`, SITES.synergy.url);
+    url.searchParams.set("feedback", "add");
+    window.open(url.toString(), "_blank", "noopener");
+    close();
+  };
+  if (!live) return <span className="rounded-xl bg-neutral-100 px-3.5 py-2 text-sm text-neutral-500" title="The feedback bar runs on synergylabs.co only">Pins: synergylabs.co only</span>;
+  return (
+    <Popover label="Add a pin" button={() => <button className="inline-flex items-center gap-2 rounded-xl bg-primary-green px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-secondary-green"><Ic n="plus" />Add a pin</button>}>
+      {(close) => (
+        <form className="w-80 space-y-2.5 p-2" onSubmit={(e) => { e.preventDefault(); open(close); }}>
+          <p className="text-sm font-semibold text-neutral-900">Which page?</p>
+          <input autoFocus className="w-full rounded-lg border border-neutral-200 px-3 py-2 text-sm" value={path} onChange={(e) => setPath(e.target.value)} placeholder="/ or /services/ai or a full URL" aria-label="Page" />
+          <div className="flex flex-wrap gap-1.5">
+            {["/", "/contact", "/blog", "/services"].map((p) => <button type="button" key={p} onClick={() => setPath(p)} className="rounded-full bg-neutral-100 px-2.5 py-1 text-xs text-neutral-700 hover:bg-neutral-200">{p}</button>)}
+          </div>
+          <p className="text-xs text-neutral-500">Opens the page in a new tab, ready to click the element your note is about. A screenshot is attached automatically.</p>
+          <button type="submit" className="w-full rounded-lg bg-primary-green px-3 py-2 text-sm font-medium text-white hover:bg-secondary-green">Open page and place a pin</button>
+        </form>
+      )}
+    </Popover>
+  );
+}
+
+const FB_TONE: Record<Feedback["status"], { dot: string; cls: string }> = {
+  open: { dot: "#ea580c", cls: "bg-orange-50 text-orange-700" },
+  doing: { dot: "#2563eb", cls: "bg-blue-50 text-blue-700" },
+  done: { dot: "#16a34a", cls: "bg-emerald-50 text-emerald-700" },
+};
+
+function FeedbackTab({ data, reload, site }: { data: Data; reload: () => void; site: Site }) {
+  const bolder = useBolder();
   const [status, setStatus] = useState<"active" | Feedback["status"] | "all">("active");
   const [who, setWho] = useState("");
   const [openId, setOpenId] = useState<string | null>(null);
   const list = data.feedback.filter((f) => (status === "all" ? true : status === "active" ? f.status !== "done" : f.status === status) && (!who || f.assignee === who));
   const opened = data.feedback.find((f) => f._id === openId);
+  const count = (s: Feedback["status"]) => data.feedback.filter((f) => f.status === s).length;
+  const tabs: [typeof status, string, number][] = [["active", "Open + in progress", count("open") + count("doing")], ["open", "Open", count("open")], ["doing", "In progress", count("doing")], ["done", "Done", count("done")], ["all", "All", data.feedback.length]];
   return (
-    <Card
-      title={`Site feedback (${data.feedback.filter((f) => f.status !== "done").length} open)`}
-      action={
-        <div className="flex gap-2 text-sm">
-          <select className="rounded-lg border border-neutral-300 px-2 py-1" value={status} onChange={(e) => setStatus(e.target.value as any)}>
-            <option value="active">Open + in progress</option><option value="open">Open</option><option value="doing">In progress</option><option value="done">Done</option><option value="all">All</option>
-          </select>
-          <select className="rounded-lg border border-neutral-300 px-2 py-1" value={who} onChange={(e) => setWho(e.target.value)}>
-            <option value="">Anyone</option><option>Pavel</option><option>Andrew</option>
-          </select>
-        </div>
-      }
-    >
-      <p className="mb-4 text-sm text-neutral-600">
-        While you are signed in here, every page of the site (production and staging) shows a <b>Feedback</b> bar in the bottom-left corner: click <b>+ Add</b>, click any element, and write what should change. A screenshot is attached automatically.
-      </p>
-      {!list.length && <Empty>No feedback{status !== "all" ? " in this view" : ""} yet.</Empty>}
-      <ul className="divide-y divide-neutral-100">
-        {list.map((f) => (
-          <li key={f._id}>
-            <button onClick={() => setOpenId(f._id)} className="flex w-full items-start gap-4 py-3 text-left hover:bg-neutral-50">
-              {f.screenshot ? <img src={`${f.screenshot}?w=240&h=150&fit=crop`} alt="" className="h-[75px] w-[120px] shrink-0 rounded-lg object-cover ring-1 ring-neutral-200" /> : <div className="h-[75px] w-[120px] shrink-0 rounded-lg bg-neutral-100" />}
-              <div className="min-w-0 flex-1">
-                <p className="text-xs text-neutral-500">#{f.number} · {f.host.startsWith("dev.") ? "staging " : ""}{f.path} · {f.createdBy}, {new Date(f.createdAt).toLocaleDateString()}</p>
-                <p className="line-clamp-2 text-sm font-medium">{f.title}</p>
-                <p className="mt-1 text-xs text-neutral-500">{f.assignee ? `→ ${f.assignee}` : "Unassigned"}{f.comments?.length ? ` · 💬 ${f.comments.length}` : ""}</p>
-              </div>
-              <Pill s={f.status === "open" ? "review" : f.status} label={FB_STATUS[f.status]} />
-            </button>
-          </li>
+    <div className="space-y-4">
+      <div className="grid grid-cols-3 gap-3">
+        {(["open", "doing", "done"] as const).map((s) => (
+          <div key={s} className="rounded-2xl border border-black/[0.07] bg-white px-4 py-3">
+            <p className="flex items-center gap-1.5 text-xs font-medium text-neutral-500"><span className="h-2 w-2 rounded-full" style={{ background: FB_TONE[s].dot }} />{FB_STATUS[s]}</p>
+            <p className={`mt-0.5 text-2xl ${bolder ? "font-extrabold tracking-tight" : "font-semibold"}`}>{count(s)}</p>
+          </div>
         ))}
-      </ul>
+      </div>
+      <section className="rounded-2xl border border-black/[0.07] bg-white">
+        <div className="flex flex-wrap items-center gap-3 border-b border-neutral-100 px-5 py-4">
+          <div role="radiogroup" aria-label="Status" className="flex flex-wrap gap-1">
+            {tabs.map(([k, l, n]) => (
+              <button key={k} role="radio" aria-checked={status === k} onClick={() => setStatus(k)} className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1.5 text-sm font-medium transition ${status === k ? (bolder ? "bg-neutral-900 text-white" : "bg-neutral-900/[0.06] text-neutral-900") : "text-neutral-500 hover:text-neutral-800"}`}>
+                {l}<span className={`text-xs font-normal ${status === k && bolder ? "text-white/60" : "text-neutral-400"}`}>{n}</span>
+              </button>
+            ))}
+          </div>
+          <div className="ml-auto flex items-center gap-2">
+            <select className="rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm" value={who} onChange={(e) => setWho(e.target.value)} aria-label="Assignee">
+              <option value="">Anyone</option><option>Pavel</option><option>Andrew</option><option>Shawn</option>
+            </select>
+            <AddPin site={site} />
+          </div>
+        </div>
+        <div className="p-5">
+          {!list.length ? (
+            <div className="flex flex-col items-center rounded-2xl border-2 border-dashed border-neutral-200 px-6 py-12 text-center">
+              <span className="flex h-12 w-12 items-center justify-center rounded-full bg-neutral-100 text-neutral-500"><Ic n="comment" className="h-6 w-6" /></span>
+              <p className="mt-3 font-semibold text-neutral-900">No feedback{status !== "all" ? " in this view" : ""} yet</p>
+              <p className="mt-1 max-w-md text-sm text-neutral-500">{site === "synergy" ? <>Use <b>Add a pin</b> to open a page of synergylabs.co, click any element and write what should change. Pins also land on the Tasks board.</> : <>The feedback bar runs on synergylabs.co only (bolderapps.com is on Webflow), so Bolder pins appear here once it is added there.</>}</p>
+            </div>
+          ) : (
+            <ul className="grid gap-3 md:grid-cols-2">
+              {list.map((f) => (
+                <li key={f._id}>
+                  <button onClick={() => setOpenId(f._id)} className="flex w-full gap-4 rounded-2xl border border-black/[0.07] bg-white p-3 text-left transition hover:border-neutral-300 hover:shadow-md">
+                    {f.screenshot ? <img src={`${f.screenshot}?w=280&h=180&fit=crop`} alt="" className="h-[90px] w-[140px] shrink-0 rounded-xl object-cover ring-1 ring-neutral-200" /> : <div className="flex h-[90px] w-[140px] shrink-0 items-center justify-center rounded-xl bg-neutral-100 text-neutral-400"><Ic n="comment" className="h-6 w-6" /></div>}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="truncate text-xs text-neutral-500">#{f.number} · {f.host.startsWith("dev.") ? "staging · " : ""}{f.path}</span>
+                        <span className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium ${FB_TONE[f.status].cls}`}><span className="h-1.5 w-1.5 rounded-full" style={{ background: FB_TONE[f.status].dot }} />{FB_STATUS[f.status]}</span>
+                      </div>
+                      <p className="mt-1 line-clamp-2 text-sm font-medium text-neutral-900">{f.title}</p>
+                      <div className="mt-2 flex items-center gap-2 text-xs text-neutral-500">
+                        <Avatar name={f.createdBy} size={20} />
+                        <span>{f.createdBy} · {shortDay(f.createdAt.slice(0, 10))}</span>
+                        <span className="ml-auto">{f.assignee ? `→ ${f.assignee}` : "Unassigned"}</span>
+                        {!!f.comments?.length && <span className="inline-flex items-center gap-1"><Ic n="comment" className="h-3.5 w-3.5" />{f.comments.length}</span>}
+                      </div>
+                    </div>
+                  </button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      </section>
       {opened && <FeedbackPanel key={opened._id} item={opened} onClose={() => setOpenId(null)} onSaved={reload} />}
-    </Card>
+    </div>
   );
 }
 
@@ -3315,10 +3379,17 @@ function BlogPlanTab({ data, site, reload, setToast }: { data: Data; site: Site;
 const TABS = ["Overview", "Tasks", "Plan", "Weekly", "Blogs", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
 type Tab = (typeof TABS)[number];
 /** The sidebar: tabs, and groups that fold open (Blogs = the plan calendar and the post tracker). */
-const NAV: (Tab | { group: string; icon: ReactNode; tabs: Tab[] })[] = ["Overview", "Tasks", { group: "Blogs", icon: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>, tabs: ["Plan", "Blogs"] }, "Weekly", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"];
+// Content is hidden for now (its tab still opens from an old #…/Content link).
+const NAV: (Tab | { group: string; icon: ReactNode; tabs: Tab[] })[] = [
+  "Overview", "Tasks", "Forms",
+  { group: "Blogs", icon: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>, tabs: ["Plan", "Blogs"] },
+  "Feedback",
+  { group: "KPIs & OKRs", icon: <path d="m3 17 6-6 4 4 8-8M15 7h6v6" />, tabs: ["KPIs", "Weekly", "Health"] },
+  "Bots",
+];
 /** Names inside a group, and page titles that differ from the tab's name. */
-const TAB_LABEL: Partial<Record<Tab, string>> = { Plan: "Plan", Blogs: "All posts" };
-const TAB_TITLE: Partial<Record<Tab, string>> = { Plan: "Blog plan" };
+const TAB_LABEL: Partial<Record<Tab, string>> = { Plan: "Plan", Blogs: "All posts", Weekly: "Weekly OKRs" };
+const TAB_TITLE: Partial<Record<Tab, string>> = { Plan: "Blog plan", Weekly: "Weekly OKRs" };
 const TAB_ICON: Record<Tab, ReactNode> = {
   Overview: <><circle cx="12" cy="12" r="9" /><circle cx="12" cy="12" r="4" /></>,
   Tasks: ICONS.kanban,
@@ -3340,7 +3411,7 @@ const TAB_SUB: Record<Tab, (host: string) => string> = {
   Blogs: (h) => `Every post on ${h}: source, traffic since publish, and the 11-month refresh queue.`,
   Content: (h) => `Content calendar for ${h}: topics, drafts, review and scheduled publishing.`,
   Forms: (h) => `Every form submission on ${h}: filter, search, download.`,
-  Feedback: (h) => `Pins left on ${h} (live and staging).`,
+  Feedback: (h) => `Pins left on ${h} (live and staging). Add one from here, or from the bar at the bottom-left of any page.`,
   KPIs: (h) => `${h}: form leads, GA4, Search Console and HubSpot, synced every Monday.`,
   Health: (h) => `Daily checks against ${h}.`,
   Bots: () => "Everything the automations and agents did on both websites, and what it cost.",
@@ -3371,7 +3442,7 @@ export default function OpsApp({ user }: { user: string }) {
   const theme = SITES[site];
   const [editing, setEditing] = useState<any>(null);
   const [toast, setToast] = useState("");
-  const [groupOpen, setGroupOpen] = useState(true);
+  const [groupOpen, setGroupOpen] = useState<Record<string, boolean>>({});
 
   const load = useCallback(() => api<Data>("data").then(setData).catch((e) => setError(e.message)), []);
   useEffect(() => void load(), [load]);
@@ -3412,7 +3483,8 @@ export default function OpsApp({ user }: { user: string }) {
     <SiteCtx.Provider value={site}>
     <div data-site={site} className="min-h-screen lg:flex" style={{ "--color-primary-green": theme.primary, "--color-secondary-green": theme.secondary } as CSSProperties}>
       {/* Bolder's look is all sans: its headings drop the serif display face. */}
-      <style>{`[data-site=bolder] :is(h1,h2,h3,h4,.font-display){font-family:var(--font-sans);font-weight:700;letter-spacing:-0.02em}`}</style>
+      <style>{`[data-site=bolder] :is(h1,h2,h3,h4,.font-display){font-family:var(--font-sans);font-weight:700;letter-spacing:-0.02em}
+[data-site] select:not([multiple]){appearance:none;-webkit-appearance:none;padding-right:2.25rem;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23737373' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='m6 9 6 6 6-6'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right .7rem center;background-size:15px}`}</style>
       <aside className="sticky top-0 z-30 text-white transition-colors lg:fixed lg:inset-y-0 lg:left-0 lg:flex lg:w-56 lg:flex-col" style={{ background: theme.sidebar }}>
         <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 lg:block lg:px-5 lg:pb-4 lg:pt-6">
           <div>
@@ -3461,11 +3533,11 @@ export default function OpsApp({ user }: { user: string }) {
             };
             if (typeof item === "string") return navBtn(item);
             const active = item.tabs.includes(tab);
-            const shut = !groupOpen && !active;
+            const shut = groupOpen[item.group] === false && !active;
             return (
               <Fragment key={item.group}>
                 {/* On wide screens the group folds; on phones its tabs sit in the row like any other. */}
-                <button onClick={() => setGroupOpen(shut)} aria-expanded={!shut} className={`hidden items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition lg:flex ${active ? "text-white" : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
+                <button onClick={() => setGroupOpen({ ...groupOpen, [item.group]: shut })} aria-expanded={!shut} className={`hidden items-center gap-2.5 rounded-lg px-3 py-2 text-left text-sm font-medium transition lg:flex ${active ? "text-white" : "text-white/65 hover:bg-white/[0.06] hover:text-white"}`}>
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={1.8} strokeLinecap="round" strokeLinejoin="round" className="h-[18px] w-[18px] shrink-0" style={{ color: active ? theme.accent : undefined }} aria-hidden="true">{item.icon}</svg>
                   {item.group}
                   <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round" className={`ml-auto h-4 w-4 text-white/50 transition ${shut ? "-rotate-90" : ""}`} aria-hidden="true"><path d="m6 9 6 6 6-6" /></svg>
@@ -3508,12 +3580,7 @@ export default function OpsApp({ user }: { user: string }) {
             </>
           )}
           {tab === "Forms" && <FormsTab key={site} site={site} setToast={setToast} />}
-          {tab === "Feedback" && (
-            <>
-              {site === "bolder" && <p className="mb-4 rounded-lg bg-amber-50 px-3 py-2 text-xs text-amber-900">The feedback bar runs on synergylabs.co only (bolderapps.com is on Webflow), so Bolder pins only appear here once it is added there.</p>}
-              <FeedbackTab key={site} data={view} reload={load} />
-            </>
-          )}
+          {tab === "Feedback" && <FeedbackTab key={site} data={view} reload={load} site={site} />}
           {tab === "Health" && (site === "synergy" ? <HealthTab data={view} reload={load} setToast={setToast} /> : <Card title="Not monitored yet"><p className="text-sm text-neutral-600">The daily health checks (pages, forms, sitemap, redirects, schema) run against synergylabs.co. bolderapps.com is hosted by Webflow and is not checked yet.</p></Card>)}
           {tab === "KPIs" && <SiteKpis key={site} data={view} site={site} sync={sync} open={open} />}
           {tab === "Bots" && (

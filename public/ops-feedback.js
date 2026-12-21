@@ -134,6 +134,15 @@
     $(".count").textContent = `Feedback · ${open} open${items.length > open ? `, ${items.length - open} done` : ""}`;
     render();
     const focus = params.get("feedback");
+    // ?feedback=add (the dashboard's "Add a pin" button) starts placing a pin straight away.
+    if (focus === "add") {
+      params.delete("feedback");
+      const u = new URL(location.href);
+      u.searchParams.delete("feedback");
+      history.replaceState(history.state, "", u.pathname + u.search + u.hash);
+      startPicking();
+      return;
+    }
     if (focus) {
       const f = items.find((x) => String(x.number) === focus);
       if (f) {
