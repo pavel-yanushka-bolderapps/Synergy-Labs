@@ -12,6 +12,7 @@
 import { defineMiddleware } from "astro:middleware";
 import { waitUntil } from "@vercel/functions";
 import { isTranslatablePath, LIVE_LANGUAGE_CODES, localizedPath, MAX_UNTRANSLATED, splitLangPath } from "./lib/i18n/languages";
+import { hasPreviewCookie, PREVIEW_COOKIE, renderPreview } from "./lib/previewMode";
 import { translatePage } from "./lib/i18n/translatePage";
 
 /**
@@ -30,7 +31,13 @@ function selfOrigin(context: { request: Request; url: URL }): string {
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const { lang, path } = splitLangPath(context.url.pathname);
-  if (!lang) return next();
+  if (!lang) {
+    // Someone in the Studio's Preview tab: drafts, never cached.
+    if (!context.isPrerendered && !/^\/(api|studio|ops)(\/|$)/.test(path) && hasPreviewCookie(context.cookies.get(PREVIEW_COOKIE)?.value)) {
+      return renderPreview(() => next());
+    }
+    return next();
+  }
 
   // Not launched yet: English, like the vercel.json redirect in front of this.
   if (!LIVE_LANGUAGE_CODES.includes(lang.code)) return context.redirect(path + context.url.search, 302);
