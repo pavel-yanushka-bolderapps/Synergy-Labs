@@ -107,6 +107,7 @@ Puts an ask on the Ops request board (Intake). Use it for website asks that come
 
 - `site`: `synergy`, `bolder` or `both`. `impact`: `high` (brings leads) or `medium`.
 - `requester`: `Pavel`, `Andrew`, `Shawn`, `Tulkin` or `Chris`, whose ask it is.
+- `owner`: who does the work, same names. Defaults to `Pavel`, so send it for anyone else's tasks (e.g. `"owner": "Andrew"`). It also sets the card's colour.
 - Returns the request, with its `number` (R-142).
 
 ### Change a request: `POST request-update`

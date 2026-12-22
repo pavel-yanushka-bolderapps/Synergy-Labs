@@ -52,7 +52,7 @@ interface Data {
  */
 const SITES: Record<Site, { name: string; short: string; host: string; url: string; primary: string; secondary: string; sidebar: string; accent: string; logo: string }> = {
   synergy: { name: "Synergy Labs", short: "Synergy", host: "synergylabs.co", url: "https://www.synergylabs.co", primary: "#0a332c", secondary: "#007244", sidebar: "#0a332c", accent: "#6ee7b7", logo: "/images/synergy-labs-logo.webp" },
-  bolder: { name: "Bolder Apps", short: "Bolder", host: "bolderapps.com", url: "https://www.bolderapps.com", primary: "#e3261f", secondary: "#c11f19", sidebar: "#0b0b0b", accent: "#ff3b30", logo: "/images/bolder-apps-logo.png" },
+  bolder: { name: "Bolder Apps", short: "Bolder", host: "bolderapps.com", url: "https://www.bolderapps.com", primary: "#e3261f", secondary: "#c11f19", sidebar: "#0b0b0b", accent: "#ff3b30", logo: "/images/bolder-wordmark-white.png" },
 };
 /** Which website's look the page is in: Bolder gets the black-and-red board, Synergy the green one. */
 const SiteCtx = createContext<Site>("synergy");
