@@ -37,6 +37,9 @@
 //   GET  friday            the Friday sync summary of the request board (+ Slack text)
 //   POST request-create    { title, site, impact, requester?, details?, sourceUrl?, wantedBy? }
 //   POST request-update    { _id, ...fields, note? } (status, eta, impact, waitingOn... see lib/ops/requests.ts)
+//   GET  leads             everyone who got in touch, with stage, owner and follow-up
+//   POST lead-create       { site, name, email?, phone?, source?, wants?, owner?, followUp?, value? }
+//   POST lead-update       { ids, stage?, owner?, followUp?, value?, hot?, note? }
 import type { APIRoute } from "astro";
 import { waitUntil } from "@vercel/functions";
 import { checkPassword, currentUser, json, PEOPLE, signIn, signOut } from "../../../lib/ops/auth";
@@ -52,6 +55,7 @@ import { blogPeriodTotals, blogPostLive, blogPostWeeks, loadBlogs, monthlyBySour
 import { agentCount, dropFile, setBlogSources, setFileStatus, setPulse, HttpError } from "../../../lib/ops/agent";
 import type { InboxFile } from "../../../lib/ops/store";
 import { createRequest, fridaySummary, loadRequests, requestFromPin, updateRequest } from "../../../lib/ops/requests";
+import { createLead, loadLeads, updateLeads } from "../../../lib/ops/leads";
 import { loadBlogPlans } from "../../../lib/ops/blogplan";
 
 export const prerender = false;
@@ -137,6 +141,7 @@ export const GET: APIRoute = async ({ params, cookies, url }) => {
   if (params.action === "me") return json({ user });
   if (params.action === "friday") return json(fridaySummary(await loadRequests()));
   if (params.action === "submissions") return json(await loadSubmissions());
+  if (params.action === "leads") return json({ leads: await loadLeads() });
   if (params.action === "bolder") {
     const metrics = { ...METRICS };
     for (const e of ga4Events()) metrics[eventMetric(e)] = { label: `GA4 event: ${e}` };
@@ -370,6 +375,12 @@ export const POST: APIRoute = async ({ params, cookies, request, url }) => {
         }
         return json(await runBlogSync(user, weeks));
       }
+
+      case "lead-create":
+        return json(await createLead(user, body));
+
+      case "lead-update":
+        return json({ leads: await updateLeads(user, body) });
 
       case "request-create":
         return json(await createRequest(user, body));
