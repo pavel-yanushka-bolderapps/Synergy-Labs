@@ -2472,13 +2472,15 @@ interface OpsRequest {
   wantedBy?: string; eta?: string; stagingUrl?: string; liveUrl?: string; prUrl?: string; createdAt: string; createdBy: string; liveAt?: string; pushedBackAt?: string;
   history?: ReqEvent[]; comments?: Comment[]; images?: string[];
 }
-const REQ_COLS: [ReqStatus, string][] = [["intake", "Intake"], ["draft", "Draft"], ["staging", "Staging"], ["live", "Live"], ["pushback", "Pushback"]];
+const REQ_COLS: [ReqStatus, string][] = [["intake", "To do"], ["draft", "In progress"], ["staging", "Review"], ["live", "Done"], ["pushback", "Declined"]];
+/** History written before the stages were renamed (Dec 2026) still has the old names. */
+const OLD_STAGE: Record<string, string> = { Intake: "To do", Draft: "In progress", Staging: "Review", Live: "Done", Pushback: "Declined" };
 const REQ_STATUS_LABEL = Object.fromEntries(REQ_COLS) as Record<ReqStatus, string>;
 const REQ_PEOPLE: ReqPerson[] = ["Pavel", "Andrew", "Shawn", "Tulkin", "Chris"];
 const REQ_IMPACT: Record<ReqImpact, { label: string; cls: string }> = {
   high: { label: "High", cls: "bg-red-50 text-red-800 ring-red-200" },
   medium: { label: "Medium", cls: "bg-amber-50 text-amber-900 ring-amber-200" },
-  pushback: { label: "Pushback", cls: "bg-neutral-100 text-neutral-600 ring-neutral-300" },
+  pushback: { label: "Declined", cls: "bg-neutral-100 text-neutral-600 ring-neutral-300" },
 };
 const REQ_SITE_LABEL: Record<ReqSite, string> = { synergy: "Synergy", bolder: "Bolder", both: "Both sites" };
 const REQ_WAIT_DAYS = 3;
@@ -2591,7 +2593,7 @@ function People({ r, size }: { r: OpsRequest; size?: number }) {
 }
 
 const reqDueText = (r: OpsRequest) =>
-  r.status === "live" ? `Live ${shortDay(r.liveAt?.slice(0, 10))}` : r.status === "pushback" ? "Pushed back" : r.eta ? `Due ${shortDay(r.eta)}` : r.wantedBy ? `Wanted ${shortDay(r.wantedBy)}` : "No ETA";
+  r.status === "live" ? `Done ${shortDay(r.liveAt?.slice(0, 10))}` : r.status === "pushback" ? "Declined" : r.eta ? `Due ${shortDay(r.eta)}` : r.wantedBy ? `Wanted ${shortDay(r.wantedBy)}` : "No ETA";
 
 /** A small menu that closes on an outside click or Escape. */
 function Popover({ button, children, align = "right", label }: { button: (open: boolean) => ReactNode; children: (close: () => void) => ReactNode; align?: "left" | "right"; label: string }) {
@@ -2735,7 +2737,8 @@ const reqInput = "w-full rounded-lg border border-neutral-300 px-3 py-2 text-sm"
 const historyText = (e: ReqEvent) => {
   const label: Record<string, string> = { status: "Status", eta: "ETA", impact: "Impact", waitingOn: "Waiting on", owner: "Owner", site: "Site" };
   if (e.field === "created") return e.note ?? "Created";
-  return `${label[e.field] ?? e.field}: ${e.from ?? "—"} → ${e.to ?? "—"}`;
+  const name = (v?: string) => (e.field === "status" || e.field === "impact" ? OLD_STAGE[v ?? ""] ?? v : v) ?? "—";
+  return `${label[e.field] ?? e.field}: ${name(e.from)} → ${name(e.to)}`;
 };
 
 /** A status change that needs something first: an ETA, a reason or the live URL. */
@@ -2791,23 +2794,23 @@ function RequestPanel({ item, onClose, onSaved, setToast }: { item: OpsRequest; 
             <div className="mt-3 space-y-2 rounded-xl bg-amber-50 p-3 text-sm">
               <p className="font-medium text-amber-900">Move to {REQ_STATUS_LABEL[move.to]}</p>
               {move.to !== "intake" && move.to !== "pushback" && !r.eta && field("ETA (required)", <input type="date" className={reqInput} value={move.eta} onChange={(e) => setMove({ ...move, eta: e.target.value })} />)}
-              {move.to === "pushback" && field("Why is it pushed back? (the requester sees this)", <textarea rows={2} className={reqInput} value={move.note} onChange={(e) => setMove({ ...move, note: e.target.value })} placeholder="No lead path; About gets 1% of form starts" />)}
-              {move.to === "live" && !r.liveUrl && field("Live URL (required)", <input className={reqInput} value={move.liveUrl} onChange={(e) => setMove({ ...move, liveUrl: e.target.value })} placeholder="https://www.synergylabs.co/…" />)}
+              {move.to === "pushback" && field("Why are we not doing it? (the requester sees this)", <textarea rows={2} className={reqInput} value={move.note} onChange={(e) => setMove({ ...move, note: e.target.value })} placeholder="No lead path; About gets 1% of form starts" />)}
+              {move.to === "live" && !r.liveUrl && field("Live link (optional: add it for website changes)", <input className={reqInput} value={move.liveUrl} onChange={(e) => setMove({ ...move, liveUrl: e.target.value })} placeholder="https://www.synergylabs.co/…" />)}
               <div className="flex gap-2">
-                <Btn disabled={busy || (move.to === "pushback" && !move.note.trim()) || (move.to !== "intake" && move.to !== "pushback" && !r.eta && !move.eta) || (move.to === "live" && !r.liveUrl && !move.liveUrl.trim())} onClick={confirmMove}>Move</Btn>
+                <Btn disabled={busy || (move.to === "pushback" && !move.note.trim()) || (move.to !== "intake" && move.to !== "pushback" && !r.eta && !move.eta)} onClick={confirmMove}>Move</Btn>
                 <Btn kind="ghost" onClick={() => setMove(null)}>Cancel</Btn>
               </div>
             </div>
           )}
-          {r.status === "pushback" && r.impactWhy && <p className="mt-3 rounded-lg bg-neutral-50 px-3 py-2 text-sm"><b>Pushed back:</b> {r.impactWhy}</p>}
+          {r.status === "pushback" && r.impactWhy && <p className="mt-3 rounded-lg bg-neutral-50 px-3 py-2 text-sm"><b>Declined:</b> {r.impactWhy}</p>}
           <div className="mt-4">
             {field("Details", <textarea rows={5} className={reqInput} defaultValue={r.details ?? ""} onBlur={(e) => e.target.value !== (r.details ?? "") && save({ details: e.target.value })} />)}
           </div>
           <div className="mt-3 text-sm"><span className="mb-1 block text-neutral-600">Images</span><ImagesField images={r.images ?? []} disabled={busy} onChange={(images) => save({ images })} /></div>
           <div className="mt-3 grid gap-3 sm:grid-cols-2">
             {urlField("sourceUrl", "Page or Slack link")}
-            {urlField("stagingUrl", "Staging URL")}
-            {urlField("liveUrl", "Live URL")}
+            {urlField("stagingUrl", "Review link (staging page or document)")}
+            {urlField("liveUrl", "Live link")}
             {urlField("prUrl", "Pull request")}
           </div>
           <Comments doc={r} onSaved={onSaved} />
@@ -2826,7 +2829,7 @@ function RequestPanel({ item, onClose, onSaved, setToast }: { item: OpsRequest; 
         <div className="space-y-3">
           {field("Lead-gen impact",
             <select className={reqInput} value={r.impact} disabled={busy} onChange={(e) => (e.target.value === "pushback" ? startMove("pushback") : save({ impact: e.target.value }))}>
-              <option value="high">High</option><option value="medium">Medium</option><option value="pushback">Pushback</option>
+              <option value="high">High</option><option value="medium">Medium</option><option value="pushback">Declined</option>
             </select>)}
           {field("Site",
             <select className={reqInput} value={r.site} disabled={busy} onChange={(e) => save({ site: e.target.value })}>
@@ -2897,7 +2900,7 @@ function NewRequest({ site, user, onClose, onCreated }: { site: Site; user: stri
       />
       <div className="mt-3 text-sm"><span className="mb-1 block text-neutral-600">Images</span><ImagesField images={v.images ?? []} onChange={(images) => setV((cur) => ({ ...cur, images }))} /></div>
       {err && <p className="mt-3 text-sm text-red-700">{err}</p>}
-      <div className="mt-4 flex gap-2"><Btn disabled={busy || !String(v.title ?? "").trim()} onClick={submit}>Add to Intake</Btn><Btn kind="ghost" onClick={onClose}>Cancel</Btn></div>
+      <div className="mt-4 flex gap-2"><Btn disabled={busy || !String(v.title ?? "").trim()} onClick={submit}>Add task</Btn><Btn kind="ghost" onClick={onClose}>Cancel</Btn></div>
     </Modal>
   );
 }
@@ -2922,16 +2925,16 @@ function FridayModal({ onClose, onOpen }: { onClose: () => void; onOpen: (id: st
       {d && (
         <>
           <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-4">
-            {[["Shipped", d.shipped.length], ["In staging", d.staging.length], ["Late", d.late.length], ["Open", d.open]].map(([l, n]) => (
+            {[["Done", d.shipped.length], ["In review", d.staging.length], ["Late", d.late.length], ["Open", d.open]].map(([l, n]) => (
               <div key={l as string} className="rounded-xl bg-neutral-50 p-3"><p className="text-xs text-neutral-500">{l}</p><p className={`text-2xl font-semibold ${l === "Late" && n ? "text-red-700" : ""}`}>{n}</p></div>
             ))}
           </div>
           <div className="grid gap-5 md:grid-cols-2">
-            {sec(`Shipped this week (${d.shipped.length})`, d.shipped.map((r) => row(r, r.liveUrl ? <a className="underline" href={r.liveUrl} target="_blank" rel="noreferrer">live ↗</a> : undefined)))}
-            {sec(`In staging (${d.staging.length})`, d.staging.map((r) => row(r, r.eta ? `ETA ${shortDay(r.eta)}` : undefined)))}
+            {sec(`Done this week (${d.shipped.length})`, d.shipped.map((r) => row(r, r.liveUrl ? <a className="underline" href={r.liveUrl} target="_blank" rel="noreferrer">live ↗</a> : undefined)))}
+            {sec(`In review (${d.staging.length})`, d.staging.map((r) => row(r, r.eta ? `ETA ${shortDay(r.eta)}` : undefined)))}
             {sec(`Late (${d.late.length})`, d.late.map((r) => row(r, `ETA was ${shortDay(r.eta)}`)), "text-red-700")}
             {d.blocked.map((b) => <Fragment key={b.person}>{sec(`Waiting on ${b.person} (${b.items.length})`, b.items.map((r) => row(r, <span className={r.days >= REQ_WAIT_DAYS ? "font-semibold text-red-700" : ""}>{r.days} working day{r.days === 1 ? "" : "s"}</span>)))}</Fragment>)}
-            {sec(`Pushed back this week (${d.pushedBack.length})`, d.pushedBack.map((r) => row(r, r.impactWhy)))}
+            {sec(`Declined this week (${d.pushedBack.length})`, d.pushedBack.map((r) => row(r, r.impactWhy)))}
             {sec(`New this week (${d.added.length})`, d.added.map((r) => row(r, `from ${r.requester}`)))}
           </div>
           {!d.shipped.length && !d.staging.length && !d.late.length && !d.blocked.length && !d.added.length && <Empty>Nothing on the board this week yet.</Empty>}
@@ -2948,7 +2951,7 @@ function FridayModal({ onClose, onOpen }: { onClose: () => void; onOpen: (id: st
   );
 }
 
-/** What a status change still needs before the server accepts it (it enforces the same rules). */
+/** What to ask for on a status change. The server enforces the ETA and the reason; the live link is optional. */
 const moveNeeds = (r: OpsRequest, to: ReqStatus) => ({
   eta: to !== "intake" && to !== "pushback" && !r.eta,
   note: to === "pushback",
@@ -2962,11 +2965,11 @@ function MoveDialog({ r, to, onClose, onDone }: { r: OpsRequest; to: ReqStatus; 
   const [m, setM] = useState({ eta: r.eta ?? "", note: "", liveUrl: guessLiveUrl(r) });
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
-  const ok = (!need.eta || !!m.eta) && (!need.note || !!m.note.trim()) && (!need.liveUrl || !!m.liveUrl.trim());
+  const ok = (!need.eta || !!m.eta) && (!need.note || !!m.note.trim());
   const submit = async () => {
     setBusy(true); setErr("");
     try {
-      await api("request-update", { _id: r._id, status: to, ...(need.eta ? { eta: m.eta } : {}), ...(m.note.trim() ? { note: m.note.trim(), ...(to === "pushback" ? { impactWhy: m.note.trim() } : {}) } : {}), ...(need.liveUrl ? { liveUrl: m.liveUrl.trim() } : {}) });
+      await api("request-update", { _id: r._id, status: to, ...(need.eta ? { eta: m.eta } : {}), ...(m.note.trim() ? { note: m.note.trim(), ...(to === "pushback" ? { impactWhy: m.note.trim() } : {}) } : {}), ...(need.liveUrl && m.liveUrl.trim() ? { liveUrl: m.liveUrl.trim() } : {}) });
       onDone();
     } catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   };
@@ -2974,9 +2977,9 @@ function MoveDialog({ r, to, onClose, onDone }: { r: OpsRequest; to: ReqStatus; 
     <Modal title={`Move R-${r.number} to ${REQ_STATUS_LABEL[to]}`} onClose={onClose}>
       <div className="mb-4 flex items-center gap-2 text-sm text-neutral-600"><StatusPill s={r.status} /><span>→</span><StatusPill s={to} /><span className="truncate">{r.title}</span></div>
       <div className="space-y-3">
-        {need.eta && <label className="block text-sm"><span className="mb-1 block text-neutral-600">ETA (needed to leave Intake)</span><input type="date" autoFocus className={reqInput} value={m.eta} onChange={(e) => setM({ ...m, eta: e.target.value })} /></label>}
-        {need.note && <label className="block text-sm"><span className="mb-1 block text-neutral-600">Why is it pushed back? (the requester sees this)</span><textarea rows={2} autoFocus className={reqInput} value={m.note} onChange={(e) => setM({ ...m, note: e.target.value })} placeholder="No lead path; About gets 1% of form starts" /></label>}
-        {need.liveUrl && <label className="block text-sm"><span className="mb-1 block text-neutral-600">Live URL</span><input autoFocus={!need.eta} className={reqInput} value={m.liveUrl} onChange={(e) => setM({ ...m, liveUrl: e.target.value })} placeholder="https://www.synergylabs.co/…" /></label>}
+        {need.eta && <label className="block text-sm"><span className="mb-1 block text-neutral-600">ETA (needed to leave To do)</span><input type="date" autoFocus className={reqInput} value={m.eta} onChange={(e) => setM({ ...m, eta: e.target.value })} /></label>}
+        {need.note && <label className="block text-sm"><span className="mb-1 block text-neutral-600">Why are we not doing it? (the requester sees this)</span><textarea rows={2} autoFocus className={reqInput} value={m.note} onChange={(e) => setM({ ...m, note: e.target.value })} placeholder="No lead path; About gets 1% of form starts" /></label>}
+        {need.liveUrl && <label className="block text-sm"><span className="mb-1 block text-neutral-600">Live link (optional: add it for website changes)</span><input autoFocus={!need.eta} className={reqInput} value={m.liveUrl} onChange={(e) => setM({ ...m, liveUrl: e.target.value })} placeholder="https://www.synergylabs.co/…" /></label>}
       </div>
       {err && <p className="mt-3 text-sm text-red-700">{err}</p>}
       <div className="mt-5 flex gap-2"><Btn disabled={busy || !ok} onClick={submit}>Move</Btn><Btn kind="ghost" onClick={onClose}>Cancel</Btn></div>
@@ -3149,7 +3152,7 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
               {() => (
                 <div className="w-64 space-y-2.5 p-1.5">
                   {([
-                    ["impact", "Impact", [["high", "High"], ["medium", "Medium"], ["pushback", "Pushback"]]],
+                    ["impact", "Impact", [["high", "High"], ["medium", "Medium"], ["pushback", "Declined"]]],
                     ["site", "Site", [["synergy", "Synergy"], ["bolder", "Bolder"], ["both", "Both sites"]]],
                     ["owner", "Owner", REQ_PEOPLE.map((p) => [p, p])],
                     ["waiting", "Waiting on", REQ_PEOPLE.map((p) => [p, p])],
@@ -3278,7 +3281,7 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
               </table>
             </div>
           )}
-          <p className="mt-4 text-xs text-neutral-500">Drag a card to change its status, or use its ··· menu. Leaving Intake needs an ETA · pushing back or moving an ETA later needs a reason · Live needs the live URL · “waiting on” turns red after {REQ_WAIT_DAYS} working days. Every change is kept in the task’s history.</p>
+          <p className="mt-4 text-xs text-neutral-500">Drag a card to change its status, or use its ··· menu. Leaving To do needs an ETA · declining or moving an ETA later needs a reason · “waiting on” turns red after {REQ_WAIT_DAYS} working days. Every change is kept in the task’s history.</p>
         </div>
       </section>
       {opened && <RequestPanel key={opened._id} item={opened} onClose={() => setOpenId(null)} onSaved={reload} setToast={setToast} />}

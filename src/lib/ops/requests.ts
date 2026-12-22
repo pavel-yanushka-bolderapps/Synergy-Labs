@@ -4,11 +4,14 @@
 //
 //   intake -> draft -> staging -> live      (or pushback, at any point)
 //
+// Shown as To do -> In progress -> Review -> Done (or Declined). The stored
+// values are the original ones, so old tasks and agents keep working.
+//
 // Rules, enforced here so the dashboard and agents follow the same ones:
 //   - leaving intake (except to pushback) needs an ETA
 //   - pushback needs a reason (impactWhy)
 //   - moving the ETA later needs a reason (saved in history)
-//   - live needs the live URL
+//   - the live URL is optional on live: marketing tasks have none
 //   - setting "waiting on" starts a clock (waitingSince); after
 //     WAIT_DAYS working days it shows red and goes into the digest
 //
@@ -33,8 +36,10 @@ export type RequestSource = "form" | "pin" | "agent" | "slack";
 /** Working days a "waiting on" may last before it shows red and goes into the digest. */
 export const WAIT_DAYS = 3;
 
-export const STATUS_LABEL: Record<RequestStatus, string> = { intake: "Intake", draft: "Draft", staging: "Staging", live: "Live", pushback: "Pushback" };
-export const IMPACT_LABEL: Record<LeadImpact, string> = { high: "High", medium: "Medium", pushback: "Pushback" };
+export const STATUS_LABEL: Record<RequestStatus, string> = { intake: "To do", draft: "In progress", staging: "Review", live: "Done", pushback: "Declined" };
+/** The names shown on the board, accepted from agents as well as the stored values. */
+const STATUS_ALIAS: Record<string, RequestStatus> = { "to do": "intake", "in progress": "draft", review: "staging", done: "live", declined: "pushback" };
+export const IMPACT_LABEL: Record<LeadImpact, string> = { high: "High", medium: "Medium", pushback: "Declined" };
 
 export interface RequestEvent {
   _key: string;
@@ -127,7 +132,7 @@ export async function loadRequests(): Promise<OpsRequest[]> {
 const siteOfHost = (host: string): RequestSite => (/bolderapps/i.test(host) ? "bolder" : "synergy");
 
 /**
- * Creates a request in Intake. `by` is who filed it (a person or an agent);
+ * Creates a request in To do ("intake"). `by` is who filed it (a person or an agent);
  * `requester` is whose ask it is (defaults to `by` when that is a person).
  */
 /** Only images already uploaded to Sanity's CDN, at most 12, no repeats. */
@@ -140,7 +145,7 @@ export async function createRequest(by: string, body: Record<string, unknown>, o
   const site: RequestSite = isIn(["synergy", "bolder", "both"] as const, body.site) ? (body.site as RequestSite) : "synergy";
   const impact: LeadImpact = isIn(IMPACTS, body.impact) ? body.impact : "medium";
   const impactWhy = str(body.impactWhy, 1000);
-  if (impact === "pushback" && !impactWhy) throw new HttpError(400, "Say why it is a pushback (impactWhy)");
+  if (impact === "pushback" && !impactWhy) throw new HttpError(400, "Say why it is declined (impactWhy)");
   const source: RequestSource = opts.source ?? (isIn(["form", "pin", "agent", "slack"] as const, body.source) ? (body.source as RequestSource) : "form");
   const wantedBy = day(body.wantedBy, "wantedBy");
   const sourceUrl = url(body.sourceUrl, "sourceUrl");
@@ -233,7 +238,7 @@ export async function updateRequest(by: string, body: Record<string, unknown>, o
   if ("impact" in body && isIn(IMPACTS, body.impact) && body.impact !== r.impact) {
     impact = body.impact;
     const why = str(body.impactWhy, 1000) || note;
-    if (impact === "pushback" && !why) throw new HttpError(400, "Say why it is a pushback");
+    if (impact === "pushback" && !why) throw new HttpError(400, "Say why it is declined");
     put("impact", impact);
     if (impact === "pushback") put("impactWhy", why);
     event("impact", IMPACT_LABEL[r.impact], IMPACT_LABEL[impact], why);
@@ -252,20 +257,19 @@ export async function updateRequest(by: string, body: Record<string, unknown>, o
 
   // Status. Pushback impact moves the card to Pushback unless a status is given.
   let status: RequestStatus = r.status;
-  if (isIn(REQUEST_STATUSES, body.status)) status = body.status;
+  const asked = typeof body.status === "string" ? STATUS_ALIAS[body.status.trim().toLowerCase().replace(/[-_]/g, " ")] ?? body.status : undefined;
+  if (isIn(REQUEST_STATUSES, asked)) status = asked;
   else if (impact === "pushback" && r.impact !== "pushback") status = "pushback";
   if (status !== r.status) {
     if (status === "pushback") {
       const why = str(body.impactWhy, 1000) || note || (impact === "pushback" ? String(set.impactWhy ?? r.impactWhy ?? "") : "");
-      if (!why) throw new HttpError(400, "Say why it is pushed back");
+      if (!why) throw new HttpError(400, "Say why it is declined");
       if (impact !== "pushback") put("impact", "pushback");
       put("impactWhy", why);
       put("pushedBackAt", now);
     }
-    if (status !== "intake" && status !== "pushback" && !etaAfter) throw new HttpError(400, "Set an ETA before moving it out of Intake");
+    if (status !== "intake" && status !== "pushback" && !etaAfter) throw new HttpError(400, "Set an ETA before moving it out of To do");
     if (status === "live") {
-      const live = (url(body.liveUrl, "liveUrl") ?? r.liveUrl) || "";
-      if (!live) throw new HttpError(400, "Add the live URL to move it to Live");
       put("liveAt", now);
     } else if (r.status === "live") {
       unset.push("liveAt");
@@ -335,7 +339,7 @@ async function emailRequester(r: OpsRequest, by: string, e: RequestEvent) {
     r.status === "pushback" && r.impactWhy && r.impactWhy !== e.note ? `<p style="margin:4px 0">Why: ${esc(r.impactWhy)}</p>` : "",
     r.eta && r.status !== "live" && r.status !== "pushback" ? `<p style="margin:4px 0">ETA: ${esc(r.eta)}</p>` : "",
     r.status === "live" && r.liveUrl ? `<p style="margin:4px 0">Live: <a href="${esc(r.liveUrl)}">${esc(r.liveUrl)}</a></p>` : "",
-    r.status === "staging" && r.stagingUrl ? `<p style="margin:4px 0">Staging: <a href="${esc(r.stagingUrl)}">${esc(r.stagingUrl)}</a></p>` : "",
+    r.status === "staging" && r.stagingUrl ? `<p style="margin:4px 0">To review: <a href="${esc(r.stagingUrl)}">${esc(r.stagingUrl)}</a></p>` : "",
   ].join("");
   await sendTo([to], `R-${r.number} is ${String(e.to).toLowerCase()}: ${r.title}`, emailWrap(`R-${r.number} · ${esc(r.title)}`, lines, "#Tasks"));
 }
@@ -373,12 +377,12 @@ export function fridaySummary(all: OpsRequest[], on = new Date()): FridaySummary
   const sec = (title: string, rows: string[]) => (rows.length ? `*${title}*\n${rows.join("\n")}` : "");
   const end = addDays(weekStart, 4);
   const text = [
-    `*Website requests · week of ${weekStart} – ${end}*`,
-    sec(`Shipped (${shipped.length})`, shipped.map((r) => line(r, r.liveUrl ? ` ${r.liveUrl}` : ""))),
-    sec(`In staging (${staging.length})`, staging.map((r) => line(r, r.eta ? `, ETA ${r.eta}` : ""))),
+    `*Tasks · week of ${weekStart} – ${end}*`,
+    sec(`Done (${shipped.length})`, shipped.map((r) => line(r, r.liveUrl ? ` ${r.liveUrl}` : ""))),
+    sec(`In review (${staging.length})`, staging.map((r) => line(r, r.eta ? `, ETA ${r.eta}` : ""))),
     sec(`Late (${late.length})`, late.map((r) => line(r, `, ETA was ${r.eta}`))),
     ...blocked.map((b) => sec(`Waiting on ${b.person} (${b.items.length})`, b.items.map((r) => line(r, `, ${r.days} working day${r.days === 1 ? "" : "s"}`)))),
-    sec(`Pushed back (${pushedBack.length})`, pushedBack.map((r) => line(r, r.impactWhy ? `: ${r.impactWhy}` : ""))),
+    sec(`Declined (${pushedBack.length})`, pushedBack.map((r) => line(r, r.impactWhy ? `: ${r.impactWhy}` : ""))),
     sec(`New this week (${added.length})`, added.map((r) => line(r, ` from ${r.requester}`))),
     `${open.length} open request${open.length === 1 ? "" : "s"} in all.`,
   ]

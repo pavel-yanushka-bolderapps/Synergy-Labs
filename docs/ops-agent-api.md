@@ -98,7 +98,7 @@ What already exists (so only fill the gaps): **Synergy** Oct 6 → now; **Bolder
 
 ### File a request: `POST request`
 
-Puts an ask on the Ops request board (Intake). Use it for website asks that come up in Slack.
+Puts an ask on the Ops task board (To do). Use it for website asks that come up in Slack.
 
 ```json
 { "title": "Exit-intent pop-up on /services", "site": "synergy", "impact": "high", "requester": "Andrew",
@@ -116,12 +116,12 @@ Puts an ask on the Ops request board (Intake). Use it for website asks that come
 { "number": 142, "status": "draft", "eta": "2026-12-23", "waitingOn": "Shawn", "note": "needs the city photos" }
 ```
 
-Statuses: `intake → draft → staging → live`, or `pushback`. The board's rules apply to agents too: leaving Intake needs an `eta`; `pushback` needs a reason (`note` or `impactWhy`); moving the ETA later needs a `note`; `live` needs `liveUrl`. `waitingOn: ""` clears it. Every change goes into the request's history under your agent's name.
+Statuses: `intake → draft → staging → live`, or `pushback`. The board shows them as **To do → In progress → Review → Done**, or **Declined**; `status` accepts either set of names, replies use the stored ones. The board's rules apply to agents too: leaving To do needs an `eta`; `pushback` needs a reason (`note` or `impactWhy`); moving the ETA later needs a `note`; `liveUrl` is optional on `live`, so send it for website changes. `waitingOn: ""` clears it. Every change goes into the request's history under your agent's name.
 
 ### Read the board: `GET requests`, `GET friday`
 
 - `GET requests?open=1&site=bolder` lists requests with `late`, `waitingDays` and `stuck` (waiting 3+ working days).
-- `GET friday` is this week's summary: shipped, in staging, late, blocked by person, pushed back, new, plus `text` ready to paste into Slack.
+- `GET friday` is this week's summary: done, in review, late, blocked by person, declined, new, plus `text` ready to paste into Slack.
 
 ## Weekly routines this enables
 

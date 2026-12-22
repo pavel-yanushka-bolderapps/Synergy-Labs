@@ -88,8 +88,8 @@ export async function buildDigest() {
         H2(`Tasks · ${openReq.length} open`),
         lateReq.length ? `<p style="margin:8px 0 2px;color:#b91c1c"><b>Late (${lateReq.length})</b></p>` + list(lateReq.map((r) => `${reqLine(r)}, ETA was ${dateLabel(r.eta!)}`), "") : "",
         stuckReq.length ? `<p style="margin:8px 0 2px"><b>Waiting ${WAIT_DAYS}+ working days (${stuckReq.length})</b></p>` + list(stuckReq.map((r) => `<b>${esc(r.waitingOn)}</b>: ${reqLine(r)}, ${workingDaysSince(r.waitingSince!)} days`), "") : "",
-        `<p style="margin:8px 0 2px"><b>Shipped last 7 days (${shippedReq.length})</b></p>` + list(shippedReq.map((r) => (r.liveUrl ? `✅ <a href="${esc(r.liveUrl)}">${reqLine(r)}</a>` : `✅ ${reqLine(r)}`)), "Nothing went live."),
-        intakeReq.length ? `<p style="margin:8px 0 2px"><b>In Intake, no ETA yet (${intakeReq.length})</b></p>` + list(intakeReq.slice(0, 8).map(reqLine), "") : "",
+        `<p style="margin:8px 0 2px"><b>Done last 7 days (${shippedReq.length})</b></p>` + list(shippedReq.map((r) => (r.liveUrl ? `✅ <a href="${esc(r.liveUrl)}">${reqLine(r)}</a>` : `✅ ${reqLine(r)}`)), "Nothing finished."),
+        intakeReq.length ? `<p style="margin:8px 0 2px"><b>To do, not started (${intakeReq.length})</b></p>` + list(intakeReq.slice(0, 8).map(reqLine), "") : "",
       ].join("")
     : "";
 
