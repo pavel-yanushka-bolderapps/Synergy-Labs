@@ -7,19 +7,6 @@ import { isPreview } from "../lib/previewMode";
 const preview = isPreview();
 ---
 
-<script>
-  function inStudio() {
-    try {
-      return window.parent !== window && /^\/studio(\/|$)/.test(window.parent.location.pathname);
-    } catch {
-      return false; // Framed by another site.
-    }
-  }
-  if (inStudio()) {
-    document.getElementById("draft-bar")?.remove();
-    import("../lib/studioOverlay");
-  }
-</script>
 {
   preview && (
     <Fragment>
@@ -32,3 +19,20 @@ const preview = isPreview();
     </Fragment>
   )
 }
+<script is:inline>
+  (function () {
+    try {
+      if (window.parent === window || !/^\/studio(\/|$)/.test(window.parent.location.pathname)) return;
+    } catch {
+      return; // Framed by another site.
+    }
+    document.getElementById("draft-bar")?.remove();
+    // Built on its own by astro.config.mjs, so no Studio CSS comes with it.
+    var css = document.createElement("link");
+    css.rel = "stylesheet";
+    css.href = "/studio-overlay.css";
+    var js = document.createElement("script");
+    js.src = "/studio-overlay.js";
+    document.head.append(css, js);
+  })();
+</script>

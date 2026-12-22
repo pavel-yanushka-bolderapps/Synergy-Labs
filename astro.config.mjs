@@ -4,6 +4,7 @@ import vercel from '@astrojs/vercel';
 import react from '@astrojs/react';
 import sanity from '@sanity/astro';
 import { loadEnv } from 'vite';
+import { build as esbuild } from 'esbuild';
 import { redirects } from './src/lib/redirects.mjs';
 
 // astro.config.mjs runs in plain Node, not through Vite's `import.meta.env`,
@@ -24,6 +25,33 @@ const SANITY_PROJECT_ID = 'toot3mhg';
 
 // Legacy URL map: see src/lib/redirects.mjs.
 
+
+/**
+ * Builds the Studio's click-to-edit overlay (src/lib/studioOverlay.ts) into
+ * public/studio-overlay.js and .css, outside the site's own bundle.
+ *
+ * Bundled with the rest, it shares chunks with the Studio, and loading it pulls
+ * the Studio's 177KB stylesheet into the previewed page. That CSS is unlayered,
+ * so it beats every Tailwind utility: the logo renders full size and sections
+ * lose their padding. On its own the overlay needs under 1KB of CSS.
+ */
+const studioOverlay = {
+  name: 'studio-overlay',
+  hooks: {
+    'astro:config:setup': async () => {
+      await esbuild({
+        entryPoints: ['src/lib/studioOverlay.ts'],
+        outfile: 'public/studio-overlay.js',
+        bundle: true,
+        format: 'iife',
+        minify: true,
+        target: 'es2022',
+        define: { 'process.env.NODE_ENV': '"production"' },
+        logLevel: 'warning',
+      });
+    },
+  },
+};
 
 export default defineConfig({
   // The canonical origin. Everything absolute is derived from it -- the
@@ -115,6 +143,7 @@ export default defineConfig({
       },
     }),
     react(),
+    studioOverlay,
   ],
   vite: {
     plugins: [tailwindcss()],
