@@ -2,6 +2,7 @@ import { sanityClient } from "sanity:client";
 import { createImageUrlBuilder } from "@sanity/image-url";
 import { stegaClean } from "@sanity/client/stega";
 import { loadQuery } from "./loadQuery";
+import { isPreview } from "./previewMode";
 import { normalizeArticleLinks, optimizeArticleImages } from "./blog";
 import locationsData from "../../scripts/data/locations.json";
 import locationServicesData from "../../scripts/data/location-services.json";
@@ -1133,6 +1134,8 @@ function fallbackPosts(): BlogPostSummary[] {
 let blogPostsPromise: Promise<BlogPostSummary[]> | null = null;
 
 export function getBlogPosts(): Promise<BlogPostSummary[]> {
+  // Never share a list between a draft preview and a visitor's page.
+  if (isPreview()) return fetchBlogPosts();
   // A post page asks for the full list twice (to find itself, and for the
   // "More from the blog" row), and a publish re-renders several pages at once.
   // Calls made while a request is already in flight share it -- but the
