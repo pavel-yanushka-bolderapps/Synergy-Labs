@@ -2504,7 +2504,9 @@ const REQ_STATUS_META: Record<ReqStatus, { color: string; tint: string; text: st
   live: { color: "var(--color-secondary-green)", tint: "bg-emerald-50", text: "text-emerald-800" },
   pushback: { color: "#737373", tint: "bg-neutral-100", text: "text-neutral-700" },
 };
-const PERSON_COLOR: Record<ReqPerson, string> = { Pavel: "#4f46e5", Andrew: "#0f766e", Shawn: "#b45309", Tulkin: "#be185d", Chris: "#0369a1" };
+/** One colour per team member: solid on avatars and the legend, a light tint on the tasks they own. */
+const PERSON_COLOR: Record<ReqPerson, string> = { Pavel: "#4f46e5", Andrew: "#15803d", Shawn: "#b45309", Tulkin: "#be185d", Chris: "#0e7490" };
+const personTint = (p: string, pct: number) => `color-mix(in srgb, ${PERSON_COLOR[p as ReqPerson] ?? "#737373"} ${pct}%, white)`;
 
 /** Small stroke icons (24px grid), so the board needs no icon library. */
 const ICONS: Record<string, ReactNode> = {
@@ -2574,9 +2576,8 @@ const SiteTag = ({ site }: { site: ReqSite }) => (
 );
 
 function Avatar({ name, role, size = 26 }: { name: string; role?: string; size?: number }) {
-  const bolder = useBolder();
   return (
-    <span title={role ? `${role}: ${name}` : name} className="inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white" style={{ background: bolder ? "#111111" : PERSON_COLOR[name as ReqPerson] ?? "#525252", width: size, height: size, fontSize: size * 0.4 }}>
+    <span title={role ? `${role}: ${name}` : name} className="inline-flex shrink-0 items-center justify-center rounded-full font-semibold text-white ring-2 ring-white" style={{ background: PERSON_COLOR[name as ReqPerson] ?? "#525252", width: size, height: size, fontSize: size * 0.4 }}>
       {name[0]}
     </span>
   );
@@ -2641,7 +2642,8 @@ function RequestCard({ r, onOpen, onMove, drag }: { r: OpsRequest; onOpen: () =>
       tabIndex={0}
       role="button"
       aria-label={`R-${r.number} ${r.title}`}
-      className={`group cursor-grab rounded-xl border bg-white text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:border-neutral-300 hover:shadow-md focus-visible:outline-2 focus-visible:outline-primary-green active:cursor-grabbing ${drag.dragging ? "rotate-1 opacity-40" : ""} ${late || stuck ? "border-red-200" : "border-black/[0.07]"}`}
+      style={{ background: personTint(r.owner, 9), borderColor: late || stuck ? undefined : personTint(r.owner, 26) }}
+      className={`group cursor-grab rounded-xl border text-left shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:shadow-md focus-visible:outline-2 focus-visible:outline-primary-green active:cursor-grabbing ${drag.dragging ? "rotate-1 opacity-40" : ""} ${late || stuck ? "border-red-300" : ""}`}
     >
       {!!r.images?.length && <img src={`${r.images[0]}?w=600&h=300&fit=crop`} alt="" loading="lazy" draggable={false} className="h-32 w-full rounded-t-xl object-cover" />}
       <div className="p-4">
@@ -2649,7 +2651,7 @@ function RequestCard({ r, onOpen, onMove, drag }: { r: OpsRequest; onOpen: () =>
           <p className="font-semibold leading-snug text-neutral-900">{r.title}</p>
           <MoveMenu r={r} onMove={onMove} onOpen={onOpen} />
         </div>
-        {r.details?.trim() && <p className="mt-1 line-clamp-2 text-sm text-neutral-500">{r.details.trim()}</p>}
+        {r.details?.trim() && <p className="mt-1 line-clamp-2 text-sm text-neutral-600">{r.details.trim()}</p>}
         <div className="mt-3 flex flex-wrap gap-1.5">
           <ImpactChip impact={r.impact} />
           <SiteTag site={r.site} />
@@ -2661,10 +2663,10 @@ function RequestCard({ r, onOpen, onMove, drag }: { r: OpsRequest; onOpen: () =>
           {r.waitingOn && <span className={`inline-flex items-center gap-1 text-xs ${stuck ? "font-semibold text-red-700" : "text-neutral-500"}`}><Ic n="clock" className="h-3.5 w-3.5" />{r.waitingOn} · {reqWorkingDays(r.waitingSince ?? r.createdAt)}d</span>}
         </div>
       </div>
-      <div className="flex items-center justify-between border-t border-neutral-100 px-4 py-2.5">
+      <div className="flex items-center justify-between border-t border-black/[0.06] px-4 py-2.5">
         <People r={r} />
         <span className="flex items-center gap-3 text-sm text-neutral-500">
-          <span className="text-xs text-neutral-400">R-{r.number}</span>
+          <span className="text-xs text-neutral-500">R-{r.number}</span>
           {(r.images?.length ?? 0) > 1 && <span className="inline-flex items-center gap-1" title="Images"><Ic n="image" />{r.images!.length}</span>}
           {(r.prUrl || r.stagingUrl || r.liveUrl) && <span title="Has links"><Ic n="link" /></span>}
           {!!comments && <span className="inline-flex items-center gap-1"><Ic n="comment" />{comments}</span>}
@@ -3028,11 +3030,13 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
 
   const all = (data.requests ?? []).map((r) => (moved[r._id] ? { ...r, status: moved[r._id] } : r));
   const twoWeeksAgo = new Date(Date.now() - 14 * DAY).toISOString();
-  const filtered = all.filter((r) =>
-    (!f.impact || r.impact === f.impact) && (!f.site || r.site === f.site) && (!f.owner || r.owner === f.owner) && (!f.waiting || r.waitingOn === f.waiting) && (!f.requester || r.requester === f.requester) &&
+  // Everything but the owner filter, so the team legend can count each person's tasks.
+  const anyOwner = all.filter((r) =>
+    (!f.impact || r.impact === f.impact) && (!f.site || r.site === f.site) && (!f.waiting || r.waitingOn === f.waiting) && (!f.requester || r.requester === f.requester) &&
     (!q || `r-${r.number} ${r.number} ${r.title} ${r.details ?? ""}`.toLowerCase().includes(q.toLowerCase())) &&
     (showOldLive || status === "live" || r.status !== "live" || (r.liveAt ?? r.createdAt) >= twoWeeksAgo)
   );
+  const filtered = anyOwner.filter((r) => !f.owner || r.owner === f.owner);
   const list = filtered.filter((r) => !status || r.status === status);
   const inCol = (k: ReqStatus) => list.filter((r) => r.status === k).sort(k === "live" && sort === "priority" ? (a, b) => (b.liveAt ?? "").localeCompare(a.liveAt ?? "") : REQ_SORTERS[sort]);
   const cols = REQ_COLS.filter(([k]) => !status || k === status);
@@ -3101,6 +3105,22 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
             <button className={toolBtn(false)} onClick={() => setFriday(true)}><Ic n="sync" />Friday sync</button>
             <button className="inline-flex items-center gap-2 rounded-xl bg-primary-green px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-secondary-green" onClick={() => setAdding("intake")}><Ic n="plus" />Add task</button>
           </div>
+        </div>
+
+        {/* Who has which colour; click a name to see only their tasks */}
+        <div role="group" aria-label="Task colours by owner" className="flex flex-wrap items-center gap-2 border-b border-neutral-100 px-5 py-3">
+          <span className="mr-1 text-xs font-medium text-neutral-500">Owner</span>
+          {REQ_PEOPLE.map((p) => {
+            const on = f.owner === p;
+            return (
+              <button key={p} aria-pressed={on} title={on ? "Show everyone's tasks" : `Show only ${p}'s tasks`} onClick={() => setF({ ...f, owner: on ? "" : p })}
+                className={`inline-flex items-center gap-2 rounded-full border px-3 py-1 text-sm font-medium text-neutral-800 transition hover:shadow-sm ${f.owner && !on ? "opacity-50" : ""}`}
+                style={{ background: personTint(p, on ? 20 : 9), borderColor: on ? PERSON_COLOR[p] : personTint(p, 26) }}>
+                <span className="h-2.5 w-2.5 rounded-full" style={{ background: PERSON_COLOR[p] }} />{p}
+                <span className="text-xs font-normal text-neutral-600">{anyOwner.filter((r) => r.owner === p && (!status || r.status === status)).length}</span>
+              </button>
+            );
+          })}
         </div>
 
         {/* Search, status pills, sort, filter */}
@@ -3201,7 +3221,8 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
                           const d = drag(r);
                           return (
                             <li key={r._id} draggable onDragStart={(e) => { e.dataTransfer.setData("text/plain", r._id); d.onDragStart(); }} onDragEnd={d.onDragEnd} onClick={() => setOpenId(r._id)}
-                              className={`group grid cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 hover:bg-neutral-50 md:grid-cols-[16px_minmax(0,1fr)_auto_140px_90px_28px] ${d.dragging ? "opacity-40" : ""}`}>
+                              style={{ background: personTint(r.owner, 7), boxShadow: `inset 3px 0 0 ${PERSON_COLOR[r.owner] ?? "#737373"}` }}
+                              className={`group grid cursor-pointer grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-3 px-4 py-3 hover:brightness-[0.98] md:grid-cols-[16px_minmax(0,1fr)_auto_140px_90px_28px] ${d.dragging ? "opacity-40" : ""}`}>
                               <span className="cursor-grab text-neutral-300 group-hover:text-neutral-500"><Ic n="grip" /></span>
                               <div className="min-w-0">
                                 <p className="truncate font-medium text-neutral-900"><span className="mr-2 text-xs font-normal text-neutral-400">R-{r.number}</span>{r.title}</p>
@@ -3239,8 +3260,8 @@ function RequestsTab({ data, site, user, reload, setToast }: { data: Data; site:
                 </thead>
                 <tbody className="divide-y divide-neutral-100">
                   {tableRows.map((r) => (
-                    <tr key={r._id} onClick={() => setOpenId(r._id)} className="cursor-pointer hover:bg-neutral-50">
-                      <td className="whitespace-nowrap px-3 py-2.5 text-neutral-400">R-{r.number}</td>
+                    <tr key={r._id} onClick={() => setOpenId(r._id)} style={{ background: personTint(r.owner, 7) }} className="cursor-pointer hover:brightness-[0.98]">
+                      <td className="whitespace-nowrap px-3 py-2.5 text-neutral-500">R-{r.number}</td>
                       <td className="min-w-[220px] px-3 py-2.5 font-medium text-neutral-900">{r.title}</td>
                       <td className="px-3 py-2.5"><StatusPill s={r.status} /></td>
                       <td className="px-3 py-2.5"><ImpactChip impact={r.impact} /></td>
