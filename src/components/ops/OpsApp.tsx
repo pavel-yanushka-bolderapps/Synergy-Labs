@@ -1071,22 +1071,23 @@ const pathOf = (u?: string) => {
 };
 const when = (iso: string) => new Date(iso).toLocaleString("en-US", { month: "short", day: "numeric", year: "numeric", hour: "numeric", minute: "2-digit" });
 
+/** One CSV cell, quoted, and safe to open in Excel or Sheets. */
+const csvCell = (v: unknown) => {
+  const s = v === undefined || v === null ? "" : String(v);
+  // Leading = + - @ would run as a formula in Excel/Sheets; phone numbers
+  // ("+1 305 ...") are left as they are.
+  const safe = /^[=+\-@]/.test(s) && !/^\+[\d\s().-]+$/.test(s) ? `'${s}` : s;
+  return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
+};
 function toCsv(rows: Submission[], rules: string[]): string {
   const extraKeys = [...new Set(rows.flatMap((r) => (r.extra ?? []).map((x) => x.key)))];
   const head = ["Submitted (UTC)", "Website", "Form", "Name", "Email", "Phone", "Budget", "Message", "Domain", ...extraKeys, "Page", "Country", "City", "Referrer", "Email delivered", "Test", "Test reason", "Environment", "ID"];
-  const cell = (v: unknown) => {
-    const s = v === undefined || v === null ? "" : String(v);
-    // Leading = + - @ would run as a formula in Excel/Sheets; phone numbers
-    // ("+1 305 ...") are left as they are.
-    const safe = /^[=+\-@]/.test(s) && !/^\+[\d\s().-]+$/.test(s) ? `'${s}` : s;
-    return /[",\n\r]/.test(safe) ? `"${safe.replace(/"/g, '""')}"` : safe;
-  };
   const lines = rows.map((r) => {
     const reason = testReason(r, rules);
     const extra = Object.fromEntries((r.extra ?? []).map((x) => [x.key, x.value]));
-    return [r.submittedAt.replace("T", " ").slice(0, 19), SITE_LABEL[siteOf(r)], r.formName, r.name, r.email, r.phone, r.budget, r.message, r.domain, ...extraKeys.map((k) => extra[k]), r.pageUrl, r.country, r.city, r.referrer, r.emailSent === false ? "NO" : r.emailSent ? "yes" : "", reason ? "yes" : "no", reason, r.env, r._id].map(cell).join(",");
+    return [r.submittedAt.replace("T", " ").slice(0, 19), SITE_LABEL[siteOf(r)], r.formName, r.name, r.email, r.phone, r.budget, r.message, r.domain, ...extraKeys.map((k) => extra[k]), r.pageUrl, r.country, r.city, r.referrer, r.emailSent === false ? "NO" : r.emailSent ? "yes" : "", reason ? "yes" : "no", reason, r.env, r._id].map(csvCell).join(",");
   });
-  return "﻿" + [head.map(cell).join(","), ...lines].join("\r\n");
+  return "﻿" + [head.map(csvCell).join(","), ...lines].join("\r\n");
 }
 
 function download(name: string, text: string) {
@@ -3458,14 +3459,358 @@ function BlogPlanTab({ data, site, reload, setToast }: { data: Data; site: Site;
   );
 }
 
+// ---- Leads (everyone who got in touch) ---------------------------------------------------
+
+type LeadStage = "new" | "contacted" | "call" | "proposal" | "won" | "lost" | "spam";
+interface Lead {
+  _id: string; site: Site; stage: LeadStage; owner?: ReqPerson; followUp?: string; value?: number; hot?: boolean; manual?: boolean;
+  name?: string; email?: string; phone?: string; budget?: string; wants?: string; source: string; createdAt: string;
+  submissions: { id: string; at: string; form: string; message?: string; budget?: string; page?: string }[];
+  notes?: { _key: string; at: string; by: string; text: string }[];
+  history?: { _key: string; at: string; by: string; field: string; from?: string; to?: string }[];
+}
+type LeadFields = Partial<{ stage: LeadStage; owner: string; followUp: string; value: number | null; hot: boolean; note: string }>;
+const LEAD_STAGES: { k: LeadStage; label: string; color: string; closed?: boolean }[] = [
+  { k: "new", label: "New", color: "#737373" },
+  { k: "contacted", label: "Contacted", color: "#0891b2" },
+  { k: "call", label: "Call booked", color: "#7c3aed" },
+  { k: "proposal", label: "Proposal sent", color: "#d97706" },
+  { k: "won", label: "Won", color: "#059669", closed: true },
+  { k: "lost", label: "Lost", color: "#dc2626", closed: true },
+  { k: "spam", label: "Not a lead", color: "#a3a3a3", closed: true },
+];
+const leadStage = (k: string) => LEAD_STAGES.find((s) => s.k === k) ?? LEAD_STAGES[0];
+const leadOpen = (l: Lead) => !leadStage(l.stage).closed;
+const leadLate = (l: Lead) => leadOpen(l) && !!l.followUp && l.followUp < TODAY;
+const leadName = (l: Lead) => l.name || l.email || l.phone || "No name";
+const money = (n: number) => `$${n.toLocaleString("en-US")}`;
+const followWords = (d?: string) => (!d ? "Not set" : d === TODAY ? "Today" : d === addDays(TODAY, 1) ? "Tomorrow" : d < TODAY ? `Late · ${shortDay(d)}` : shortDay(d));
+
+function LeadStagePicker({ l, onChange }: { l: Lead; onChange: (s: LeadStage) => void }) {
+  const s = leadStage(l.stage);
+  return (
+    <span className="relative inline-flex">
+      <span className="pointer-events-none absolute left-2.5 top-1/2 h-2 w-2 -translate-y-1/2 rounded-full" style={{ background: s.color }} />
+      <select aria-label={`Stage of ${leadName(l)}`} value={l.stage} onChange={(e) => onChange(e.target.value as LeadStage)} className="rounded-lg border py-1 pl-6 pr-7 text-sm font-medium text-neutral-800"
+        style={{ backgroundColor: `color-mix(in srgb, ${s.color} 9%, white)`, borderColor: `color-mix(in srgb, ${s.color} 30%, white)` }}>
+        {LEAD_STAGES.map((x) => <option key={x.k} value={x.k}>{x.label}</option>)}
+      </select>
+    </span>
+  );
+}
+const LeadOwnerPicker = ({ l, onChange }: { l: Lead; onChange: (p: string) => void }) => (
+  <span className="inline-flex items-center gap-1.5">
+    {l.owner && <Avatar name={l.owner} role="Owner" size={22} />}
+    <select aria-label={`Owner of ${leadName(l)}`} value={l.owner ?? ""} onChange={(e) => onChange(e.target.value)} className={`rounded-lg border border-transparent bg-transparent py-1 pl-1 pr-7 text-sm hover:border-neutral-200 ${l.owner ? "text-neutral-800" : "text-neutral-500"}`}>
+      <option value="">Assign…</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}
+    </select>
+  </span>
+);
+/** Shows the follow-up in words; clicking it opens quick days and a date field. */
+const LeadFollowUp = ({ l, onChange }: { l: Lead; onChange: (d: string) => void }) => !leadOpen(l) ? <span className="text-sm text-neutral-400">—</span> : (
+  <Popover align="left" label={`Follow-up with ${leadName(l)}`} button={() => (
+    <button className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-lg px-1.5 py-1 text-sm hover:bg-black/[0.04] ${leadLate(l) ? "font-semibold text-red-700" : l.followUp ? "text-neutral-800" : "text-neutral-500"}`}><Ic n="calendar" />{followWords(l.followUp)}</button>
+  )}>
+    {(close) => (
+      <>
+        {([["Today", 0], ["Tomorrow", 1], ["In 3 days", 3], ["Next week", 7]] as [string, number][]).map(([t, n]) => <button key={t} className={menuItem} onClick={() => { onChange(addDays(TODAY, n)); close(); }}>{t}</button>)}
+        <label className="block px-2.5 py-1.5 text-xs text-neutral-500">Pick a day<input type="date" className="mt-1 w-full rounded-lg border border-neutral-200 px-2 py-1 text-sm text-neutral-800" defaultValue={l.followUp ?? ""} onChange={(e) => { if (/^20\d\d-/.test(e.target.value)) { onChange(e.target.value); close(); } }} /></label>
+        {l.followUp && <button className={menuItem} onClick={() => { onChange(""); close(); }}>Clear</button>}
+      </>
+    )}
+  </Popover>
+);
+
+function LeadPanel({ l, onClose, save }: { l: Lead; onClose: () => void; save: (ids: string[], f: LeadFields) => Promise<boolean> }) {
+  const [value, setValue] = useState(l.value === undefined ? "" : String(l.value));
+  const [note, setNote] = useState("");
+  const [busy, setBusy] = useState(false);
+  const one = (f: LeadFields) => save([l._id], f);
+  const box = (label: string, node: ReactNode) => <div><p className="mb-1 text-xs font-medium text-neutral-500">{label}</p>{node}</div>;
+  const words: Record<string, string> = { stage: "Stage", owner: "Owner", followUp: "Follow-up", value: "Value", hot: "Hot" };
+  const show = (f: string, v?: string) => (v === undefined ? "none" : f === "stage" ? leadStage(v).label : f === "value" ? money(Number(v)) : f === "hot" ? (v === "true" ? "yes" : "no") : f === "followUp" ? shortDay(v) : v);
+  const saveValue = () => { const n = value.trim() === "" ? null : Number(value.replace(/[$,\s]/g, "")); if ((n ?? undefined) !== l.value) void one({ value: n }); };
+  return (
+    <Modal wide title={leadName(l)} onClose={onClose}>
+      <div className="grid gap-6 md:grid-cols-[1fr_17rem]">
+        <div className="min-w-0 space-y-5">
+          <div className="flex flex-wrap gap-x-5 gap-y-1 text-sm">
+            {l.email && <a className="text-secondary-green underline" href={`mailto:${l.email}`}>{l.email}</a>}
+            {l.phone && <a className="text-secondary-green underline" href={`tel:${l.phone.replace(/[^\d+]/g, "")}`}>{l.phone}</a>}
+            <span className="text-neutral-500">Came in {when(l.createdAt)} · {l.source}</span>
+          </div>
+          {!l.submissions.length && l.wants && <div className="whitespace-pre-wrap break-words rounded-lg bg-neutral-50 p-3 text-sm">{l.wants}</div>}
+          {!!l.submissions.length && (
+            <div className="space-y-2">
+              <p className="text-sm font-semibold">{l.submissions.length === 1 ? "What they sent" : `What they sent (${l.submissions.length} forms)`}</p>
+              {l.submissions.map((s) => (
+                <div key={s.id} className="rounded-lg bg-neutral-50 p-3 text-sm">
+                  <p className="text-xs text-neutral-500">{when(s.at)} · {s.form}{s.page ? ` · ${pathOf(s.page).split("?")[0]}` : ""}{s.budget ? ` · Budget: ${s.budget}` : ""}</p>
+                  <p className="mt-1 whitespace-pre-wrap break-words">{s.message || <span className="text-neutral-400">No message</span>}</p>
+                </div>
+              ))}
+            </div>
+          )}
+          <div>
+            <p className="mb-2 text-sm font-semibold">Notes</p>
+            {(l.notes ?? []).map((n) => <div key={n._key} className="mb-2 flex gap-2 text-sm"><Avatar name={n.by} size={22} /><div className="min-w-0"><p className="text-xs text-neutral-500">{n.by} · {when(n.at)}</p><p className="whitespace-pre-wrap break-words">{n.text}</p></div></div>)}
+            <form className="flex items-start gap-2" onSubmit={async (e) => { e.preventDefault(); if (!note.trim()) return; setBusy(true); if (await one({ note })) setNote(""); setBusy(false); }}>
+              <textarea className={reqInput} rows={2} placeholder="What was said, what's next…" value={note} onChange={(e) => setNote(e.target.value)} aria-label="New note" />
+              <Btn type="submit" disabled={busy || !note.trim()}>Add</Btn>
+            </form>
+          </div>
+        </div>
+        <div className="space-y-4 rounded-xl bg-neutral-50 p-4">
+          {box("Stage", <LeadStagePicker l={l} onChange={(stage) => void one({ stage })} />)}
+          {box("Owner", <LeadOwnerPicker l={l} onChange={(owner) => void one({ owner })} />)}
+          {box("Follow-up", <LeadFollowUp l={l} onChange={(followUp) => void one({ followUp })} />)}
+          {box("Value (USD)", <input className={`${reqInput} bg-white`} inputMode="numeric" placeholder="Not set" value={value} onChange={(e) => setValue(e.target.value)} onBlur={saveValue} onKeyDown={(e) => e.key === "Enter" && saveValue()} aria-label="Value in US dollars" />)}
+          <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={!!l.hot} onChange={(e) => void one({ hot: e.target.checked })} />Hot lead</label>
+          {!!l.history?.length && (
+            <details className="text-xs text-neutral-500"><summary className="cursor-pointer font-medium">History ({l.history.length})</summary>
+              <ul className="mt-2 space-y-1.5">{[...l.history].reverse().map((h) => <li key={h._key}>{h.field === "created" ? "Added by hand" : `${words[h.field] ?? h.field}: ${show(h.field, h.from)} → ${show(h.field, h.to)}`}<br />{h.by} · {when(h.at)}</li>)}</ul>
+            </details>
+          )}
+        </div>
+      </div>
+    </Modal>
+  );
+}
+
+function NewLead({ site, onClose, onCreated }: { site: Site; onClose: () => void; onCreated: () => void }) {
+  const [v, setV] = useState<Record<string, string>>({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState("");
+  const input = (k: string, label: string, props: Record<string, unknown> = {}) => (
+    <label className="block text-sm font-medium text-neutral-700">{label}<input className={`${reqInput} mt-1 font-normal`} value={v[k] ?? ""} onChange={(e) => setV({ ...v, [k]: e.target.value })} {...props} /></label>
+  );
+  return (
+    <Modal title="Add a lead" onClose={onClose}>
+      <form className="space-y-3" onSubmit={async (e) => { e.preventDefault(); setBusy(true); setErr(""); try { await api("lead-create", { ...v, site }); onCreated(); } catch (x: any) { setErr(x.message); setBusy(false); } }}>
+        <p className="text-sm text-neutral-500">For someone who called, wrote or was referred. Website forms for {SITES[site].name} come in by themselves.</p>
+        {input("name", "Name", { required: true, autoFocus: true })}
+        <div className="grid gap-3 sm:grid-cols-2">{input("email", "Email", { type: "email" })}{input("phone", "Phone", { type: "tel" })}</div>
+        <label className="block text-sm font-medium text-neutral-700">What they want<textarea className={`${reqInput} mt-1 font-normal`} rows={3} value={v.wants ?? ""} onChange={(e) => setV({ ...v, wants: e.target.value })} /></label>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {input("source", "Where they came from", { placeholder: "Referral, call, event…" })}
+          {input("value", "Value (USD)", { type: "number", min: 0 })}
+          <label className="block text-sm font-medium text-neutral-700">Owner<select className={`${reqInput} mt-1 font-normal`} value={v.owner ?? ""} onChange={(e) => setV({ ...v, owner: e.target.value })}><option value="">Nobody yet</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select></label>
+          {input("followUp", "Follow up on", { type: "date" })}
+        </div>
+        {err && <p className="text-sm text-red-700">{err}</p>}
+        <div className="flex justify-end gap-2"><Btn kind="ghost" onClick={onClose}>Cancel</Btn><Btn type="submit" disabled={busy}>Add lead</Btn></div>
+      </form>
+    </Modal>
+  );
+}
+
+type LeadSort = "name" | "createdAt" | "stage" | "followUp" | "value";
+function LeadsTab({ site, setToast }: { site: Site; setToast: (s: string) => void }) {
+  const [leads, setLeads] = useState<Lead[] | null>(null);
+  const [err, setErr] = useState("");
+  const [view, setView] = useState<"list" | "pipeline" | "followups">("list");
+  const [q, setQ] = useState("");
+  const [stage, setStage] = useState<LeadStage | "open" | "">("");
+  const [owner, setOwner] = useState("");
+  const [source, setSource] = useState("");
+  const [range, setRange] = useState("90");
+  const [sort, setSort] = useState<{ k: LeadSort; dir: 1 | -1 }>({ k: "createdAt", dir: -1 });
+  const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [openId, setOpenId] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [dragId, setDragId] = useState<string | null>(null);
+  const [over, setOver] = useState<LeadStage | null>(null);
+  const load = useCallback(() => api<{ leads: Lead[] }>("leads").then((d) => setLeads(d.leads)).catch((e) => setErr(e.message)), []);
+  useEffect(() => void load(), [load]);
+
+  const save = async (ids: string[], f: LeadFields) => {
+    try {
+      const { leads: docs } = await api<{ leads: Lead[] }>("lead-update", { ids, ...f });
+      const byId = new Map(docs.map((d) => [d._id, d]));
+      setLeads((ls) => (ls ?? []).map((l) => {
+        const d = byId.get(l._id);
+        return d ? { ...l, stage: d.stage ?? "new", owner: d.owner, followUp: d.followUp, value: d.value, hot: d.hot, notes: d.notes, history: d.history } : l;
+      }));
+      if (ids.length > 1) setToast(`Changed ${ids.length} leads`);
+      return true;
+    } catch (e: any) { setToast(e.message); return false; }
+  };
+
+  const mine = useMemo(() => (leads ?? []).filter((l) => l.site === site), [leads, site]);
+  // Someone with a follow-up date always shows, however long ago they wrote.
+  const inRange = useMemo(() => {
+    const min = range === "all" ? "" : new Date(Date.now() - Number(range) * DAY).toISOString();
+    return mine.filter((l) => l.createdAt >= min || (leadOpen(l) && !!l.followUp));
+  }, [mine, range]);
+  const list = useMemo(() => {
+    const needle = q.trim().toLowerCase();
+    const val = (l: Lead): string | number => sort.k === "name" ? leadName(l).toLowerCase() : sort.k === "stage" ? LEAD_STAGES.findIndex((s) => s.k === l.stage) : sort.k === "value" ? l.value ?? -1 : sort.k === "followUp" ? l.followUp ?? (sort.dir === 1 ? "9" : "") : l.createdAt;
+    return inRange.filter((l) =>
+      (stage === "" ? l.stage !== "spam" : stage === "open" ? leadOpen(l) : l.stage === stage) &&
+      (!owner || (owner === "none" ? !l.owner : l.owner === owner)) && (!source || l.source === source) &&
+      (!needle || [l.name, l.email, l.phone, l.wants, l.source, l.budget].some((x) => x?.toLowerCase().includes(needle)))
+    ).sort((a, b) => { const x = val(a), y = val(b); return (x < y ? -1 : x > y ? 1 : 0) * sort.dir || b.createdAt.localeCompare(a.createdAt); });
+  }, [inRange, q, stage, owner, source, sort]);
+
+  if (err) return <p className="rounded-lg bg-red-50 p-4 text-sm text-red-800">Could not load leads: {err}</p>;
+  if (!leads) return <p className="text-sm text-neutral-500">Loading leads…</p>;
+
+  const real = mine.filter((l) => l.stage !== "spam");
+  const weeks = Array.from({ length: 12 }, (_, i) => addDays(THIS_WEEK, (i - 11) * 7));
+  const perWeek = weeks.map((w) => real.filter((l) => mondayOf(l.createdAt) === w).length);
+  const open = inRange.filter(leadOpen);
+  const pipeline = open.reduce((s, l) => s + (l.value ?? 0), 0);
+  const won = inRange.filter((l) => l.stage === "won");
+  const late = mine.filter(leadLate).length;
+  const chosen = list.filter((l) => picked.has(l._id)).map((l) => l._id);
+  const opened = leads.find((l) => l._id === openId);
+  const ctl = "rounded-xl border border-neutral-200 bg-white px-3 py-2 text-sm text-neutral-700";
+  const exportCsv = () => {
+    const rows = [["Name", "Email", "Phone", "Came in (UTC)", "Source", "Stage", "Owner", "Follow-up", "Value (USD)", "Hot", "Budget", "What they want"], ...list.map((l) => [l.name, l.email, l.phone, l.createdAt.replace("T", " ").slice(0, 19), l.source, leadStage(l.stage).label, l.owner, l.followUp, l.value, l.hot ? "yes" : "", l.budget, l.wants])];
+    download(`${site}-leads-${TODAY}.csv`, "\ufeff" + rows.map((r) => r.map(csvCell).join(",")).join("\r\n"));
+  };
+  const card = (l: Lead, extra?: ReactNode) => (
+    <div key={l._id} role="button" tabIndex={0} aria-label={leadName(l)} draggable={view === "pipeline"} onDragStart={(e) => { e.dataTransfer.setData("text/plain", l._id); setDragId(l._id); }} onDragEnd={() => { setDragId(null); setOver(null); }}
+      onClick={() => setOpenId(l._id)} onKeyDown={(e) => e.key === "Enter" && e.target === e.currentTarget && setOpenId(l._id)}
+      className={`cursor-pointer rounded-xl border bg-white p-3 shadow-[0_1px_2px_rgba(0,0,0,0.04)] transition hover:shadow-md ${leadLate(l) ? "border-red-300" : "border-black/[0.07]"} ${dragId === l._id ? "opacity-40" : ""}`}>
+      <div className="flex items-start justify-between gap-2"><p className="min-w-0 truncate font-semibold text-neutral-900">{leadName(l)}</p>{l.hot && <Tag cls="bg-orange-50 text-orange-800" dot="#ea580c">Hot</Tag>}</div>
+      {l.wants && <p className="mt-1 line-clamp-2 break-words text-sm text-neutral-600">{l.wants}</p>}
+      <div className="mt-2 flex items-center justify-between gap-2 text-xs text-neutral-500"><span className="truncate">{shortDay(l.createdAt)} · {l.source}</span>{l.owner && <Avatar name={l.owner} role="Owner" size={22} />}</div>
+      <div className="mt-1 flex items-center justify-between gap-2 text-sm" onClick={(e) => e.stopPropagation()}><LeadFollowUp l={l} onChange={(followUp) => void save([l._id], { followUp })} />{l.value !== undefined && <b className="tabular-nums">{money(l.value)}</b>}</div>
+      {extra}
+    </div>
+  );
+  const head = (k: LeadSort, label: string) => (
+    <th className="py-2.5 pr-3 font-medium" aria-sort={sort.k === k ? (sort.dir === 1 ? "ascending" : "descending") : undefined}>
+      <button className="inline-flex items-center gap-1 hover:text-neutral-900" onClick={() => setSort({ k, dir: sort.k === k ? (sort.dir === 1 ? -1 : 1) : k === "createdAt" || k === "value" ? -1 : 1 })}>{label}<span className="w-2 text-[10px]">{sort.k === k ? (sort.dir === 1 ? "▲" : "▼") : ""}</span></button>
+    </th>
+  );
+  const piles: [string, Lead[]][] = (() => {
+    const o = list.filter((l) => leadOpen(l)).sort((a, b) => (a.followUp ?? "9").localeCompare(b.followUp ?? "9") || b.createdAt.localeCompare(a.createdAt));
+    return [["Late", o.filter(leadLate)], ["Today", o.filter((l) => l.followUp === TODAY)], ["Coming up", o.filter((l) => !!l.followUp && l.followUp > TODAY)], ["No date set", o.filter((l) => !l.followUp)]];
+  })();
+
+  return (
+    <div className="space-y-4">
+      <div className="grid gap-3 sm:grid-cols-3">
+        {([
+          ["New this week", String(perWeek[11]), `${perWeek[10]} last week`, "", perWeek],
+          ["Open pipeline", money(pipeline), `${open.length} open${won.length ? ` · ${won.length} won` : ""}${pipeline ? "" : " · no values set yet"}`, "", null],
+          ["Follow-ups late", String(late), late ? "someone is waiting on us" : "nobody is waiting", late ? "text-red-700" : "", null],
+        ] as [string, string, string, string, number[] | null][]).map(([label, n, sub, tone, spark]) => (
+          <div key={label} className="rounded-2xl border border-black/[0.07] bg-white px-5 py-4">
+            <p className="text-sm font-medium text-neutral-500">{label}</p>
+            <div className="flex items-end justify-between gap-4"><p className={`mt-0.5 text-3xl font-semibold tabular-nums ${tone}`}>{n}</p>{spark && <div className="w-28"><Sparkline values={spark} color={C.blue} /></div>}</div>
+            <p className={`mt-0.5 text-xs ${tone || "text-neutral-500"}`}>{sub}</p>
+          </div>
+        ))}
+      </div>
+
+      <section className="rounded-2xl border border-black/[0.07] bg-white">
+        <div className="flex flex-wrap items-end justify-between gap-3 border-b border-neutral-100 px-5 pt-3">
+          <div role="tablist" aria-label="View" className="flex gap-1">
+            {([["list", "List", "list"], ["pipeline", "Pipeline", "kanban"], ["followups", "Follow-ups", "clock"]] as const).map(([k, l, icon]) => (
+              <button key={k} role="tab" aria-selected={view === k} onClick={() => setView(k)} className={`-mb-px inline-flex items-center gap-2 border-b-2 px-3 pb-3 pt-2 text-sm font-medium transition ${view === k ? "border-primary-green text-neutral-900" : "border-transparent text-neutral-500 hover:text-neutral-800"}`}>
+                <Ic n={icon} className={`h-4 w-4 ${view === k ? "text-primary-green" : ""}`} />{l}{k === "followups" && late > 0 && <span className="rounded-full bg-red-600 px-1.5 text-[11px] text-white">{late}</span>}
+              </button>
+            ))}
+          </div>
+          <div className="flex gap-2 pb-3">
+            <Btn kind="ghost" disabled={!list.length} onClick={exportCsv}>Export</Btn>
+            <button className="inline-flex items-center gap-2 rounded-xl bg-primary-green px-4 py-2 text-sm font-medium text-white shadow-sm transition hover:bg-secondary-green" onClick={() => setAdding(true)}><Ic n="plus" />Add a lead</button>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 px-5 py-4">
+          <input type="search" className={`${ctl} min-w-[12rem] flex-1 sm:max-w-xs`} placeholder="Search leads…" value={q} onChange={(e) => setQ(e.target.value)} aria-label="Search leads" />
+          <select className={ctl} value={stage} onChange={(e) => setStage(e.target.value as typeof stage)} aria-label="Stage"><option value="">All stages</option><option value="open">Open only</option>{LEAD_STAGES.map((s) => <option key={s.k} value={s.k}>{s.label}</option>)}</select>
+          <select className={ctl} value={owner} onChange={(e) => setOwner(e.target.value)} aria-label="Owner"><option value="">Everyone's</option><option value="none">Nobody's yet</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select>
+          <select className={`${ctl} max-w-[14rem]`} value={source} onChange={(e) => setSource(e.target.value)} aria-label="Source"><option value="">Every source</option>{[...new Set(inRange.map((l) => l.source))].sort().map((s) => <option key={s}>{s}</option>)}</select>
+          <select className={ctl} value={range} onChange={(e) => setRange(e.target.value)} aria-label="Came in"><option value="30">Last 30 days</option><option value="90">Last 90 days</option><option value="365">Last 12 months</option><option value="all">All time</option></select>
+          <span className="ml-auto text-sm text-neutral-500">{list.length} {list.length === 1 ? "lead" : "leads"}</span>
+        </div>
+
+        <div className="px-5 pb-5">
+          {view === "list" && chosen.length > 0 && (
+            <div className="mb-3 flex flex-wrap items-center gap-2 rounded-lg bg-neutral-50 px-3 py-2 text-sm">
+              <b>{chosen.length} selected</b>
+              <select className={ctl} value="" aria-label="Move selected to" onChange={(e) => void save(chosen, { stage: e.target.value as LeadStage }).then((ok) => ok && setPicked(new Set()))}><option value="" disabled>Move to…</option>{LEAD_STAGES.map((s) => <option key={s.k} value={s.k}>{s.label}</option>)}</select>
+              <select className={ctl} value="" aria-label="Assign selected to" onChange={(e) => void save(chosen, { owner: e.target.value }).then((ok) => ok && setPicked(new Set()))}><option value="" disabled>Assign to…</option>{REQ_PEOPLE.map((p) => <option key={p}>{p}</option>)}</select>
+              <button className="text-neutral-500 hover:underline" onClick={() => setPicked(new Set())}>Clear</button>
+            </div>
+          )}
+          {!list.length && <Empty>{mine.length ? "No leads match these filters." : "No leads yet. Website forms appear here by themselves."}</Empty>}
+
+          {!!list.length && view === "list" && (
+            <div className="-mx-5 overflow-x-auto pb-44">
+              <table className="w-full min-w-[60rem] text-left text-sm">
+                <thead className="border-y border-neutral-100 bg-neutral-50/70 text-xs text-neutral-500"><tr>
+                  <th className="w-10 py-2.5 pl-5 pr-2"><input type="checkbox" aria-label="Select all" checked={list.slice(0, 200).every((l) => picked.has(l._id))} onChange={(e) => setPicked(e.target.checked ? new Set(list.slice(0, 200).map((l) => l._id)) : new Set())} /></th>
+                  {head("name", "Lead")}{head("createdAt", "Came in")}<th className="py-2.5 pr-3 font-medium">Owner</th>{head("stage", "Stage")}{head("followUp", "Follow-up")}{head("value", "Value")}
+                </tr></thead>
+                <tbody className="divide-y divide-neutral-100">
+                  {list.slice(0, 200).map((l) => (
+                    <tr key={l._id} className="hover:bg-neutral-50/70">
+                      <td className="py-2.5 pl-5 pr-2"><input type="checkbox" aria-label={`Select ${leadName(l)}`} checked={picked.has(l._id)} onChange={() => setPicked((p) => { const n = new Set(p); n.has(l._id) ? n.delete(l._id) : n.add(l._id); return n; })} /></td>
+                      <td className="max-w-[20rem] py-2.5 pr-3"><button className="block w-full min-w-0 text-left" onClick={() => setOpenId(l._id)}><span className="flex items-center gap-2"><span className="truncate font-medium text-neutral-900">{leadName(l)}</span>{l.hot && <Tag cls="bg-orange-50 text-orange-800" dot="#ea580c">Hot</Tag>}{l.submissions.length > 1 && <span className="whitespace-nowrap text-xs text-neutral-500">{l.submissions.length} forms</span>}</span><span className="block truncate text-xs text-neutral-500">{[l.budget && `Budget: ${l.budget}`, l.wants].filter(Boolean).join(" · ") || l.email}</span></button></td>
+                      <td className="max-w-[12rem] py-2.5 pr-3"><p className="whitespace-nowrap">{shortDay(l.createdAt)}</p><p className="truncate text-xs text-neutral-500">{l.source}</p></td>
+                      <td className="py-2.5 pr-3"><LeadOwnerPicker l={l} onChange={(p) => void save([l._id], { owner: p })} /></td>
+                      <td className="py-2.5 pr-3"><LeadStagePicker l={l} onChange={(s) => void save([l._id], { stage: s })} /></td>
+                      <td className="py-2.5 pr-3"><LeadFollowUp l={l} onChange={(followUp) => void save([l._id], { followUp })} /></td>
+                      <td className="whitespace-nowrap py-2.5 pr-5 tabular-nums">{l.value === undefined ? <span className="text-neutral-300">—</span> : money(l.value)}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+              {list.length > 200 && <p className="px-5 pt-3 text-xs text-neutral-500">Showing the first 200 of {list.length}. Narrow the filters, or export for all of them.</p>}
+            </div>
+          )}
+
+          {!!list.length && view === "pipeline" && (
+            <div className="-mx-1 flex gap-3 overflow-x-auto px-1 pb-2">
+              {LEAD_STAGES.filter((s) => (stage === "" ? s.k !== "spam" : stage === "open" ? !s.closed : s.k === stage)).map((s) => {
+                const col = list.filter((l) => l.stage === s.k);
+                const sum = col.reduce((t, l) => t + (l.value ?? 0), 0);
+                return (
+                  <div key={s.k} onDragOver={(e) => { if (!dragId) return; e.preventDefault(); setOver(s.k); }} onDragLeave={(e) => { if (!e.currentTarget.contains(e.relatedTarget as Node)) setOver(null); }}
+                    onDrop={(e) => { e.preventDefault(); const l = leads.find((x) => x._id === (e.dataTransfer.getData("text/plain") || dragId)); setOver(null); setDragId(null); if (l && l.stage !== s.k) void save([l._id], { stage: s.k }); }}
+                    className={`flex min-h-[220px] min-w-[230px] flex-1 flex-col gap-2.5 rounded-2xl p-2 ${over === s.k ? "bg-primary-green/[0.07] ring-2 ring-primary-green/30" : "bg-neutral-50"}`}>
+                    <div className="flex items-center gap-2 px-2 py-1.5"><Dot color={s.color} /><span className="font-semibold">{s.label}</span><span className="text-xs text-neutral-500">{col.length}</span>{sum > 0 && <span className="ml-auto text-xs font-medium tabular-nums text-neutral-600">{money(sum)}</span>}</div>
+                    {col.slice(0, 50).map((l) => card(l))}
+                    {col.length > 50 && <p className="px-2 text-xs text-neutral-500">+{col.length - 50} more in the list</p>}
+                    {!col.length && <p className="px-2 py-6 text-center text-xs text-neutral-400">Drop a lead here</p>}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {!!list.length && view === "followups" && (
+            <div className="space-y-5">
+              {piles.map(([label, ls]) => (
+                <div key={label}>
+                  <p className={`mb-2 font-semibold ${label === "Late" && ls.length ? "text-red-700" : "text-neutral-900"}`}>{label} <span className="text-sm font-normal text-neutral-500">{ls.length}</span></p>
+                  {ls.length ? <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">{ls.slice(0, 30).map((l) => card(l))}</div> : <p className="text-sm text-neutral-400">Nobody.</p>}
+                  {ls.length > 30 && <p className="mt-2 text-xs text-neutral-500">+{ls.length - 30} more in the list</p>}
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </section>
+      {opened && <LeadPanel key={opened._id} l={opened} onClose={() => setOpenId(null)} save={save} />}
+      {adding && <NewLead site={site} onClose={() => setAdding(false)} onCreated={() => { setAdding(false); setToast("Lead added"); void load(); }} />}
+    </div>
+  );
+}
+
 // ---- App -----------------------------------------------------------------------------------
 
-const TABS = ["Overview", "Tasks", "Plan", "Weekly", "Blogs", "Content", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
+const TABS = ["Overview", "Tasks", "Plan", "Weekly", "Blogs", "Content", "Leads", "Forms", "Feedback", "KPIs", "Health", "Bots"] as const;
 type Tab = (typeof TABS)[number];
 /** The sidebar: tabs, and groups that fold open (Blogs = the plan calendar and the post tracker). */
 // Content is hidden for now (its tab still opens from an old #…/Content link).
 const NAV: (Tab | { group: string; icon: ReactNode; tabs: Tab[] })[] = [
-  "Overview", "Tasks", "Forms",
+  "Overview", "Tasks", "Leads", "Forms",
   { group: "Blogs", icon: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>, tabs: ["Plan", "Blogs"] },
   "Feedback",
   { group: "KPIs & OKRs", icon: <path d="m3 17 6-6 4 4 8-8M15 7h6v6" />, tabs: ["KPIs", "Weekly", "Health"] },
@@ -3481,6 +3826,7 @@ const TAB_ICON: Record<Tab, ReactNode> = {
   Weekly: ICONS.calendar,
   Blogs: <><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Z" /><path d="M14 3v6h6M8 13h8M8 17h5" /></>,
   Content: <path d="M4 20h4L19 9a2.8 2.8 0 0 0-4-4L4 16v4ZM13.5 6.5l4 4" />,
+  Leads: <><circle cx="9" cy="8" r="4" /><path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" /></>,
   Forms: <><rect x="3" y="5" width="18" height="14" rx="2" /><path d="m3 7 9 6 9-6" /></>,
   Feedback: ICONS.comment,
   KPIs: <path d="m3 17 6-6 4 4 8-8M15 7h6v6" />,
@@ -3494,6 +3840,7 @@ const TAB_SUB: Record<Tab, (host: string) => string> = {
   Weekly: (h) => `The Q4 OKR sheet’s weekly numbers for ${h}, filled in automatically.`,
   Blogs: (h) => `Every post on ${h}: source, traffic since publish, and the 11-month refresh queue.`,
   Content: (h) => `Content calendar for ${h}: topics, drafts, review and scheduled publishing.`,
+  Leads: (h) => `Everyone who got in touch through ${h}: who has them, what stage they are at, and when to follow up.`,
   Forms: (h) => `Every form submission on ${h}: filter, search, download.`,
   Feedback: (h) => `Pins left on ${h} (live and staging). Add one from here, or from the bar at the bottom-left of any page.`,
   KPIs: (h) => `${h}: form leads, GA4, Search Console and HubSpot, synced every Monday.`,
@@ -3663,6 +4010,7 @@ export default function OpsApp({ user }: { user: string }) {
               <Content key={site} data={view} open={open} reload={load} setToast={setToast} />
             </>
           )}
+          {tab === "Leads" && <LeadsTab key={site} site={site} setToast={setToast} />}
           {tab === "Forms" && <FormsTab key={site} site={site} setToast={setToast} />}
           {tab === "Feedback" && <FeedbackTab key={site} data={view} reload={load} site={site} />}
           {tab === "Health" && (site === "synergy" ? <HealthTab data={view} reload={load} setToast={setToast} /> : <Card title="Not monitored yet"><p className="text-sm text-neutral-600">The daily health checks (pages, forms, sitemap, redirects, schema) run against synergylabs.co. bolderapps.com is hosted by Webflow and is not checked yet.</p></Card>)}
