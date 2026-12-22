@@ -383,6 +383,12 @@ async function inTurn<T>(jobs: (() => Promise<T>)[]): Promise<T[]> {
   return out;
 }
 
+// When a contact entered each stage. The older hs_lifecyclestage_<stage>_date
+// properties are gone from the account: searching on them gets a bare 400
+// "There was a problem with the request."
+const MQL_DATE = "hs_v2_date_entered_marketingqualifiedlead";
+const SQL_DATE = "hs_v2_date_entered_salesqualifiedlead";
+
 async function syncHubspot(start: string, end: string, metrics: Record<string, number>) {
   if (!env("HUBSPOT_TOKEN")) throw new Error("HUBSPOT_TOKEN is not set");
   const from = String(Date.parse(`${start}T00:00:00Z`));
@@ -391,8 +397,8 @@ async function syncHubspot(start: string, end: string, metrics: Record<string, n
   const [contacts, organic, mql, sql] = await inTurn([
     () => hubspotCount([between("createdate")]),
     () => hubspotCount([between("createdate"), { propertyName: "hs_analytics_source", operator: "EQ", value: "ORGANIC_SEARCH" }]),
-    () => hubspotCount([between("hs_lifecyclestage_marketingqualifiedlead_date")]),
-    () => hubspotCount([between("hs_lifecyclestage_salesqualifiedlead_date")]),
+    () => hubspotCount([between(MQL_DATE)]),
+    () => hubspotCount([between(SQL_DATE)]),
   ]);
   metrics["hubspot.newContacts"] = contacts;
   metrics["hubspot.newContactsOrganic"] = organic;
@@ -406,10 +412,10 @@ async function syncHubspot(start: string, end: string, metrics: Record<string, n
   const brand = (token: string) => ({ propertyName: prop, operator: "CONTAINS_TOKEN", value: `*${token}*` });
   try {
     const [mb, ms, sb, ss] = await inTurn([
-      () => hubspotCount([between("hs_lifecyclestage_marketingqualifiedlead_date"), brand("bolderapps")]),
-      () => hubspotCount([between("hs_lifecyclestage_marketingqualifiedlead_date"), brand("synergylabs")]),
-      () => hubspotCount([between("hs_lifecyclestage_salesqualifiedlead_date"), brand("bolderapps")]),
-      () => hubspotCount([between("hs_lifecyclestage_salesqualifiedlead_date"), brand("synergylabs")]),
+      () => hubspotCount([between(MQL_DATE), brand("bolderapps")]),
+      () => hubspotCount([between(MQL_DATE), brand("synergylabs")]),
+      () => hubspotCount([between(SQL_DATE), brand("bolderapps")]),
+      () => hubspotCount([between(SQL_DATE), brand("synergylabs")]),
     ]);
     metrics["hubspot.mql.bolder"] = mb;
     metrics["hubspot.mql.synergy"] = ms;
