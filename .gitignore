@@ -17,3 +17,7 @@ synergylabs.webflow-home.zip
 .env*
 !.env.example
 scripts/data/translate-batches/
+
+# Built from src/lib/studioOverlay.ts by astro.config.mjs
+public/studio-overlay.js
+public/studio-overlay.css
