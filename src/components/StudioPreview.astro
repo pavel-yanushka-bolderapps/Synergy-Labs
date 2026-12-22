@@ -1,0 +1,34 @@
+---
+// Connects a page to the Studio's Preview tab. Visitors load nothing: the
+// overlay is fetched only when the page sits in an iframe inside /studio, which
+// is also why it works on prerendered pages. Whether drafts are shown is a
+// separate, server-side decision -- see src/lib/previewMode.ts.
+import { isPreview } from "../lib/previewMode";
+const preview = isPreview();
+---
+
+<script>
+  function inStudio() {
+    try {
+      return window.parent !== window && /^\/studio(\/|$)/.test(window.parent.location.pathname);
+    } catch {
+      return false; // Framed by another site.
+    }
+  }
+  if (inStudio()) {
+    document.getElementById("draft-bar")?.remove();
+    import("../lib/studioOverlay");
+  }
+</script>
+{
+  preview && (
+    <Fragment>
+      <div id="draft-bar" style="position:fixed;left:50%;bottom:16px;transform:translateX(-50%);z-index:9999;display:flex;gap:12px;padding:8px 16px;border-radius:999px;background:#111;color:#fff;font-size:14px">
+        <span>You are seeing unpublished drafts</span>
+        <a href="/api/preview/disable" style="text-decoration:underline">Exit preview</a>
+      </div>
+      {/* The overlay's boxes can sit past the right edge of the page. */}
+      <style is:inline>html{"{overflow-x:clip}"}</style>
+    </Fragment>
+  )
+}

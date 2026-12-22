@@ -1,5 +1,6 @@
 import type { QueryParams } from "sanity";
 import { sanityClient } from "sanity:client";
+import { isPreview, readToken } from "./previewMode";
 
 /**
  * Single entry point for every Sanity query, so the Studio's Preview tab
@@ -8,42 +9,13 @@ import { sanityClient } from "sanity:client";
  *
  * Two modes:
  *
- * - Normal (default everywhere, including production): fetch the
- *   `published` perspective from the live API. Identical to what
- *   `sanityClient.fetch()` does.
+ * - Normal (every visitor): the published content.
  *
- * - Preview: fetch the `drafts` perspective, bypass the CDN, and ask Sanity
- *   for a Content Source Map so strings can be "stega"-encoded. Stega hides
- *   the document/field each string came from inside the string itself using
- *   invisible Unicode characters, which is how the <VisualEditing /> overlay
- *   in Layout.astro knows that clicking a heading should open that exact
- *   field in the Studio.
- *
- * Preview mode needs BOTH PUBLIC_SANITY_VISUAL_EDITING_ENABLED=true and a
- * SANITY_API_READ_TOKEN (drafts are not publicly readable). If the flag is
- * set without a token we log once and stay in normal mode rather than
- * throwing -- a missing token should degrade the Preview tab to "shows
- * published content, no click-to-edit", not break the dev server.
+ * - Preview, only for someone who opened the Studio's Preview tab (see
+ *   src/lib/previewMode.ts): drafts, straight from the API, with "stega"
+ *   markers -- invisible characters recording which document and field each
+ *   string came from, which is how a click on a heading opens that field.
  */
-
-const visualEditingRequested =
-  import.meta.env.PUBLIC_SANITY_VISUAL_EDITING_ENABLED === "true";
-const token = import.meta.env.SANITY_API_READ_TOKEN;
-
-/**
- * Whether queries actually run in preview mode. Layout.astro reads this to
- * decide whether to mount the visual-editing overlay -- mounting it when
- * queries aren't stega-encoded would give an overlay with nothing to click.
- */
-export const previewEnabled = visualEditingRequested && Boolean(token);
-
-if (visualEditingRequested && !token) {
-  console.warn(
-    "[sanity] PUBLIC_SANITY_VISUAL_EDITING_ENABLED is true but SANITY_API_READ_TOKEN is missing, " +
-      "so the Studio's Preview tab will show published content without click-to-edit. " +
-      "Create a Viewer token at https://sanity.io/manage (API -> Tokens) and add it to .env."
-  );
-}
 
 /** Tracks the one-time warning for a token that exists but isn't accepted. */
 let warnedAboutRejectedToken = false;
@@ -55,7 +27,7 @@ export async function loadQuery<QueryResponse>({
   query: string;
   params?: QueryParams;
 }): Promise<QueryResponse> {
-  if (!previewEnabled) {
+  if (!isPreview()) {
     return fetchPublished<QueryResponse>(query, params);
   }
 
@@ -65,7 +37,7 @@ export async function loadQuery<QueryResponse>({
       perspective: "drafts",
       resultSourceMap: "withKeyArraySelector",
       useCdn: false,
-      token,
+      token: readToken(),
       stega: {
         enabled: true,
         // The built-in filter already skips strings where invisible

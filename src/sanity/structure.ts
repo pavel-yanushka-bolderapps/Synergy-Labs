@@ -40,6 +40,7 @@ function pages(S: StructureBuilder, lang: Language, id: string, title: string, f
         .id(`${lang.code}-${id}`)
         .title(`${title} (${lang.name})`)
         .schemaType("translation")
+        .apiVersion("2025-08-31")
         .filter(`_type == "translation" && lang == $lang && ${filter}`)
         .params({ lang: lang.code })
         .defaultOrdering([{ field: "path", direction: "asc" }])

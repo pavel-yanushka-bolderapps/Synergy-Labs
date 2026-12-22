@@ -36,9 +36,8 @@ export default defineConfig({
     media(),
     // The "Preview" tab in the Studio navbar: the live site in an iframe
     // next to the document editor, with click-to-edit overlays on any text
-    // that came from Sanity. Requires the <VisualEditing /> overlay in
-    // src/components/layout/Layout.astro and drafts/stega queries from
-    // src/lib/loadQuery.ts -- see that file for the env vars it needs.
+    // that came from Sanity. The overlay is src/components/StudioPreview.astro;
+    // drafts are switched on per editor by src/lib/previewMode.ts.
     presentationTool({
       title: "Preview",
       previewUrl: {
@@ -48,6 +47,8 @@ export default defineConfig({
         // location.origin; the '/' just picks the homepage as the first
         // thing an editor sees.
         initial: "/",
+        // Shows drafts to this editor only. See src/lib/previewMode.ts.
+        previewMode: { enable: "/api/preview/enable" },
       },
       resolve: {
         // Given an open document, where on the site does it appear? These
