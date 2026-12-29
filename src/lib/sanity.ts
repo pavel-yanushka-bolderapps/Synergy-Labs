@@ -2,7 +2,7 @@ import { sanityClient } from "sanity:client";
 import { createImageUrlBuilder } from "@sanity/image-url";
 import { stegaClean } from "@sanity/client/stega";
 import { loadQuery } from "./loadQuery";
-import { normalizeArticleLinks, optimizeArticleImages } from "./blog";
+import { normalizeArticleLinks, demoteArticleH1s, optimizeArticleImages } from "./blog";
 import locationsData from "../../scripts/data/locations.json";
 import locationServicesData from "../../scripts/data/location-services.json";
 import locationIndustriesData from "../../scripts/data/location-industries.json";
@@ -1223,6 +1223,7 @@ export async function getBlogPostBySlug(slug: string): Promise<BlogPost | null> 
 
   articleHtml = normalizeArticleLinks(articleHtml, new Set((await getBlogPosts()).map((post) => post.slug)));
   articleHtml = optimizeArticleImages(articleHtml);
+  articleHtml = demoteArticleH1s(articleHtml);
 
   return {
     ...summary,

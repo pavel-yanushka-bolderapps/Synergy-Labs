@@ -162,3 +162,15 @@ export function optimizeArticleImages(html: string): string {
     );
   });
 }
+
+/**
+ * The post's title is the page's one <h1>, but a few bodies came from Webflow
+ * with <h1>s of their own. Those become <h2>s; one with no visible text (only
+ * a zero-width character) is dropped.
+ */
+export function demoteArticleH1s(html: string): string {
+  return html.replace(/<h1\b([^>]*)>([\s\S]*?)<\/h1>/gi, (_, attrs: string, inner: string) => {
+    const visible = /<img\b/i.test(inner) || inner.replace(/<[^>]*>|&nbsp;|&zwj;|[\s\u200b-\u200d\ufeff]/g, "") !== "";
+    return visible ? `<h2${attrs}>${inner}</h2>` : "";
+  });
+}
