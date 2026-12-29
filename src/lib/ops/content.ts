@@ -8,7 +8,7 @@
 // "drafts.<id>", which the public dataset never returns.
 import Anthropic from "@anthropic-ai/sdk";
 import { opsClient, logRun, loadAll, newId, mondayOf, addDays, type ContentItem } from "./store";
-import { pathsFor, revalidate } from "../revalidate";
+import { pathsFor, revalidate, withTranslations } from "../revalidate";
 
 const env = (k: string) => process.env[k] || (import.meta.env as Record<string, string | undefined>)[k] || "";
 
@@ -202,7 +202,7 @@ export async function publishContent(item: ContentItem, origin: string, by: stri
   const token = env("ISR_BYPASS_TOKEN");
   if (token) {
     try {
-      await revalidate(origin, await pathsFor({ type: "blogPost", slugs }), token);
+      await revalidate(origin, withTranslations(await pathsFor({ type: "blogPost", slugs })), token);
     } catch (err) {
       console.error("[ops] revalidate failed:", err);
     }

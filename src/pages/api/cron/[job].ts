@@ -20,6 +20,7 @@ import { completedWeeks, syncWeek } from "../../../lib/ops/kpi";
 import { draftDue, publishDue, suggestTopics } from "../../../lib/ops/content";
 import { runAndSaveHealth } from "../../../lib/ops/health";
 import { runBlogSync } from "../../../lib/ops/blogs";
+import { selfOrigin } from "../../../lib/selfOrigin";
 import { emailStatus, sendDigest, sendHealthAlert } from "../../../lib/ops/digest";
 import { loadAll, mondayOf, addDays } from "../../../lib/ops/store";
 
@@ -61,7 +62,7 @@ export const GET: APIRoute = async ({ params, request, url }) => {
         return json({ ok: true, weeks: snaps.map((s) => s.weekStart) });
       }
       case "publish": {
-        const results = await publishDue(url.origin);
+        const results = await publishDue(selfOrigin({ request, url }));
         return json({ ok: true, results });
       }
       case "draft": {

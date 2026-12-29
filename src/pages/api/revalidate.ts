@@ -23,6 +23,7 @@ import type { APIRoute } from "astro";
 import { isValidSignature, SIGNATURE_HEADER_NAME } from "@sanity/webhook";
 import { waitUntil } from "@vercel/functions";
 import { pathsFor, revalidate, withTranslations, type PublishEvent } from "../../lib/revalidate";
+import { selfOrigin } from "../../lib/selfOrigin";
 
 export const prerender = false;
 
@@ -68,6 +69,6 @@ export const POST: APIRoute = async ({ request, url }) => {
 
   const paths = withTranslations(await pathsFor(event));
 
-  waitUntil(revalidateTwice(url.origin, paths, token));
+  waitUntil(revalidateTwice(selfOrigin({ request, url }), paths, token));
   return Response.json({ type: event.type, queued: paths.length }, { status: 202 });
 };

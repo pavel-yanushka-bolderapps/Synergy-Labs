@@ -13,20 +13,7 @@ import { defineMiddleware } from "astro:middleware";
 import { waitUntil } from "@vercel/functions";
 import { isTranslatablePath, LIVE_LANGUAGE_CODES, localizedPath, MAX_UNTRANSLATED, splitLangPath } from "./lib/i18n/languages";
 import { translatePage } from "./lib/i18n/translatePage";
-
-/**
- * Where this site is reachable from inside its own function. On Vercel the
- * request URL Astro sees is not the public one (an ISR invocation has no real
- * host, so context.url.origin is "http://localhost" and the fetch fails), so
- * use the host Vercel forwards, or this deployment's own URL.
- */
-function selfOrigin(context: { request: Request; url: URL }): string {
-  const headers = context.request.headers;
-  const host = headers.get("x-forwarded-host") || process.env.VERCEL_URL;
-  if (!host) return context.url.origin;
-  const proto = headers.get("x-forwarded-proto") || (host.startsWith("localhost") ? "http" : "https");
-  return `${proto}://${host}`;
-}
+import { selfOrigin } from "./lib/selfOrigin";
 
 export const onRequest = defineMiddleware(async (context, next) => {
   const { lang, path } = splitLangPath(context.url.pathname);

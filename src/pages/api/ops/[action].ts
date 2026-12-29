@@ -57,6 +57,7 @@ import type { InboxFile } from "../../../lib/ops/store";
 import { createRequest, fridaySummary, loadRequests, requestFromPin, updateRequest } from "../../../lib/ops/requests";
 import { createLead, loadLeads, updateLeads } from "../../../lib/ops/leads";
 import { loadBlogPlans } from "../../../lib/ops/blogplan";
+import { selfOrigin } from "../../../lib/selfOrigin";
 
 export const prerender = false;
 
@@ -244,7 +245,7 @@ export const POST: APIRoute = async ({ params, cookies, request, url }) => {
       case "publish": {
         const item = await c.getDocument<ContentItem>(body._id);
         if (!item) return json({ error: "No such item" }, 404);
-        return json(await publishContent(item, url.origin, user));
+        return json(await publishContent(item, selfOrigin({ request, url }), user));
       }
 
       case "health": {
